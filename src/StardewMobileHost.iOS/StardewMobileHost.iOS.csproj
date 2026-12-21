@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationTitle>StardewMobile</ApplicationTitle>
     <ApplicationId>com.stardewmobile.ios.smapi</ApplicationId>
-    <ApplicationVersion>3</ApplicationVersion>
-    <ApplicationDisplayVersion>0.3.0</ApplicationDisplayVersion>
+    <ApplicationVersion>4</ApplicationVersion>
+    <ApplicationDisplayVersion>0.4.0</ApplicationDisplayVersion>
 
     <!-- Hybrid 0% JIT Mono Interpreter: keeps BCL AOT-fast while allowing dynamic IL / SMAPI / Mods -->
     <UseInterpreter>true</UseInterpreter>
@@ -33,4 +33,18 @@
   <ItemGroup>
     <ProjectReference Include="..\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
   </ItemGroup>
+
+  <!-- Compile native 0% JIT Mono 10 Interpreter Harmony Engine into a static archive linked into the iOS host -->
+  <Target Name="CompileHarmonyEngine" BeforeTargets="BeforeBuild;ResolveNativeReferences" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <MakeDir Directories="$(IntermediateOutputPath)native" />
+    <Exec Command="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O2 -fobjc-arc -c Native/HarmonyEngine.m -o $(IntermediateOutputPath)native/HarmonyEngine.o" />
+    <Exec Command="ar rcs $(IntermediateOutputPath)native/libHarmonyEngine.a $(IntermediateOutputPath)native/HarmonyEngine.o" />
+    <ItemGroup>
+      <NativeReference Include="$(IntermediateOutputPath)native/libHarmonyEngine.a">
+        <Kind>Static</Kind>
+        <ForceLoad>true</ForceLoad>
+        <Frameworks>Foundation</Frameworks>
+      </NativeReference>
+    </ItemGroup>
+  </Target>
 </Project>

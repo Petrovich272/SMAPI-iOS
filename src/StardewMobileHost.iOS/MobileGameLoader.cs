@@ -179,6 +179,79 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
         }
     }
 
+    /// <summary>
+    /// Patches smapi-internal/0Harmony.dll in-place on-device so HarmonyLib.PatchTools.DetourMethod
+    /// routes through StardewMobile.AndroidShim.IosHarmonyBridge -> Native/HarmonyEngine.m (0% JIT).
+    /// </summary>
+    public static void EnsureHarmonyPatched(string gameDataDir)
+    {
+        string harmonyPath = Path.Combine(gameDataDir, "smapi-internal", "0Harmony.dll");
+        if (!File.Exists(harmonyPath)) return;
+
+        try
+        {
+            var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(Path.Combine(gameDataDir, "smapi-internal"));
+            resolver.AddSearchDirectory(gameDataDir);
+            string? hostDir = Path.GetDirectoryName(typeof(StardewMobile.AndroidShim.IosHarmonyBridge).Assembly.Location);
+            if (!string.IsNullOrEmpty(hostDir)) resolver.AddSearchDirectory(hostDir);
+
+            using var asm = AssemblyDefinition.ReadAssembly(harmonyPath, new ReaderParameters
+            {
+                ReadWrite = false,
+                InMemory = true,
+                AssemblyResolver = resolver
+            });
+
+            var module = asm.MainModule;
+            var patchTools = module.GetType("HarmonyLib.PatchTools");
+            var detourMethod = patchTools?.Methods.FirstOrDefault(m =>
+                m.Name == "DetourMethod" && m.Parameters.Count == 2);
+            if (detourMethod == null || !detourMethod.HasBody) return;
+
+            // Already patched?
+            if (detourMethod.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr &&
+                    mr.DeclaringType?.FullName == "StardewMobile.AndroidShim.IosHarmonyBridge"))
+            {
+                return;
+            }
+
+            var shimAsmName = typeof(StardewMobile.AndroidShim.IosHarmonyBridge).Assembly.GetName();
+            var shimRef = module.AssemblyReferences.FirstOrDefault(r =>
+                string.Equals(r.Name, shimAsmName.Name, StringComparison.OrdinalIgnoreCase));
+            if (shimRef == null)
+            {
+                shimRef = new AssemblyNameReference(shimAsmName.Name ?? "StardewMobile.AndroidShim", shimAsmName.Version ?? new Version(1, 0, 0, 0));
+                module.AssemblyReferences.Add(shimRef);
+            }
+
+            var bridgeType = new TypeReference("StardewMobile.AndroidShim", "IosHarmonyBridge", module, shimRef);
+            var methodBaseType = detourMethod.Parameters[0].ParameterType;
+            var targetDetour = new MethodReference("DetourMethod", module.TypeSystem.Void, bridgeType);
+            targetDetour.Parameters.Add(new ParameterDefinition(methodBaseType));
+            targetDetour.Parameters.Add(new ParameterDefinition(methodBaseType));
+
+            detourMethod.Body.ExceptionHandlers.Clear();
+            detourMethod.Body.Variables.Clear();
+            detourMethod.Body.Instructions.Clear();
+            var il = detourMethod.Body.GetILProcessor();
+            il.Append(il.Create(OpCodes.Ldarg_0));
+            il.Append(il.Create(OpCodes.Ldarg_1));
+            il.Append(il.Create(OpCodes.Call, targetDetour));
+            il.Append(il.Create(OpCodes.Ret));
+
+            string tmpPath = harmonyPath + ".patched.tmp";
+            asm.Write(tmpPath);
+            File.Move(tmpPath, harmonyPath, overwrite: true);
+            HostLogger.Log("[AutoPatch] Patched 0Harmony.dll PatchTools.DetourMethod -> IosHarmonyBridge (0% JIT).");
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[AutoPatch] Failed to patch 0Harmony.dll: {ex}");
+        }
+    }
+
     private static bool _defaultHooksRegistered;
 
     /// <summary>

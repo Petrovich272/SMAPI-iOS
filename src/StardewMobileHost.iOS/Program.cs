@@ -29,6 +29,7 @@ public class Program : UIApplicationDelegate
         HostLogger.Log($"Device   : {UIDevice.CurrentDevice.Model} / iOS {UIDevice.CurrentDevice.SystemVersion}");
         HostLogger.Log($"Runtime  : {RuntimeInformation.FrameworkDescription} ({RuntimeInformation.ProcessArchitecture})");
         HostLogger.Log($"JIT Mode : {(jit ? "ARM64 JIT (CS_DEBUGGED=1)" : "0% JIT (Mono Interpreter)")} [rc={rc}, flags=0x{flags:X8}]");
+        HarmonyNativeBridge.InitializeAndSelfTest();
 
         Window = new UIWindow(UIScreen.MainScreen.Bounds);
         Window.RootViewController = new LauncherViewController(jit, LaunchNativeMobileGame);
@@ -61,7 +62,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.3.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}) ===");
+            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.4.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
             // Ensure host native SkiaSharp assembly is loaded in Default ALC before SMAPI/mods resolve it
             _ = typeof(SkiaSharp.SKBitmap).Assembly;
 
@@ -116,6 +117,8 @@ public class Program : UIApplicationDelegate
 
             Directory.SetCurrentDirectory(gameDataDir);
             MobileGameLoadContext.EnsureRuntimeCompatPatches(gameDll, gameDataDir);
+            if (bootSmapi)
+                MobileGameLoadContext.EnsureHarmonyPatched(gameDataDir);
 
             var sdvAsm = MobileGameLoadContext.LoadIntoDefaultContext(gameDll, gameDataDir);
             HostLogger.Log($"Loaded assembly into Default ALC: {sdvAsm.FullName}");
@@ -204,7 +207,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         var title = new UILabel
         {
-            Text = "StardewMobile iOS v0.3.0 — SMAPI 4.5.2",
+            Text = "StardewMobile iOS v0.4.0 — SMAPI + 0% JIT Harmony",
             TextColor = UIColor.White,
             Font = UIFont.BoldSystemFontOfSize(20),
             TextAlignment = UITextAlignment.Center
@@ -321,7 +324,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         string jitText = _jit ? "ARM64 JIT" : "0% JIT (Interpreter)";
         _statusLabel.Text =
-            $"Mode: {jitText} | {RuntimeInformation.FrameworkDescription}\n" +
+            $"Mode: {jitText} | Harmony: {HarmonyNativeBridge.StatusSummary}\n" +
             $"Game: {(hasDll && xnbCount > 0 ? $"READY ({xnbCount} xnb)" : "MISSING")} | " +
             $"SMAPI: {(hasSmapi ? "READY" : "NOT INSTALLED")} | Mods: {modCount}";
 
@@ -517,7 +520,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.3.0 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.4.0 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley & SMAPI directly into our log file
         Console.SetOut(new MirrorWriter(_writer));

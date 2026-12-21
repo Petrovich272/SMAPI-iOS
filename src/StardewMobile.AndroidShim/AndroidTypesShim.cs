@@ -1023,6 +1023,34 @@ namespace StardewMobile.AndroidShim
             return false;
         }
     }
+
+    /// <summary>
+    /// Managed hook target for 0Harmony.dll PatchTools.DetourMethod on iOS (0% JIT Mono Interpreter detours).
+    /// Bound at startup by StardewMobileHost.iOS.HarmonyNativeBridge.
+    /// </summary>
+    public static class IosHarmonyBridge
+    {
+        public static Action<System.Reflection.MethodBase, System.Reflection.MethodBase>? OnDetourMethod;
+        public static Action<System.Reflection.MethodBase>? OnUndetourMethod;
+        public static Action<System.Reflection.MethodBase>? OnAllowMethod;
+        public static Action<System.Reflection.FieldInfo>? OnAllowField;
+
+        public static void DetourMethod(System.Reflection.MethodBase original, System.Reflection.MethodBase replacement)
+        {
+            if (OnDetourMethod == null)
+                throw new PlatformNotSupportedException("IosHarmonyBridge.OnDetourMethod is not bound.");
+            OnDetourMethod(original, replacement);
+        }
+
+        public static void UndetourMethod(System.Reflection.MethodBase original) =>
+            OnUndetourMethod?.Invoke(original);
+
+        public static void AllowMethod(System.Reflection.MethodBase method) =>
+            OnAllowMethod?.Invoke(method);
+
+        public static void AllowField(System.Reflection.FieldInfo field) =>
+            OnAllowField?.Invoke(field);
+    }
 }
 
 namespace Microsoft.Xna.Framework
