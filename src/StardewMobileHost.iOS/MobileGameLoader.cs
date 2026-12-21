@@ -241,6 +241,21 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
             il.Append(il.Create(OpCodes.Call, targetDetour));
             il.Append(il.Create(OpCodes.Ret));
 
+            // Also neutralize AccessTools.Identifiable(MethodInfo) -> return arg0 (avoids MonoMod MacOSSystem NotImplementedException)
+            var accessTools = module.GetType("HarmonyLib.AccessTools");
+            if (accessTools != null)
+            {
+                foreach (var m in accessTools.Methods.Where(x => x.Name == "Identifiable" && x.HasBody))
+                {
+                    m.Body.ExceptionHandlers.Clear();
+                    m.Body.Variables.Clear();
+                    m.Body.Instructions.Clear();
+                    var ail = m.Body.GetILProcessor();
+                    ail.Append(ail.Create(OpCodes.Ldarg_0));
+                    ail.Append(ail.Create(OpCodes.Ret));
+                }
+            }
+
             string tmpPath = harmonyPath + ".patched.tmp";
             asm.Write(tmpPath);
             File.Move(tmpPath, harmonyPath, overwrite: true);
