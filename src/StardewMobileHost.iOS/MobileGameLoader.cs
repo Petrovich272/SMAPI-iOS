@@ -93,6 +93,86 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
         }
     }
 
+    private static bool _defaultHooksRegistered;
+
+    /// <summary>
+    /// Registers GameData/*.dll and AndroidShim resolution directly on AssemblyLoadContext.Default
+    /// so MonoGame's ContentTypeReaderManager (Type.GetType), XmlSerializer, and SMAPI can resolve
+    /// StardewValley.GameData, xTile, BmFont, and StardewValley types cleanly.
+    /// </summary>
+    public static Assembly LoadIntoDefaultContext(string gameDllPath, string gameDataDir)
+    {
+        var shimAssembly = typeof(StardewMobile.AndroidShim.IosMobilePlatformBridge).Assembly;
+        if (!_defaultHooksRegistered)
+        {
+            _defaultHooksRegistered = true;
+            Assembly? ResolveName(AssemblyName assemblyName)
+            {
+                string? name = assemblyName.Name;
+                if (string.IsNullOrEmpty(name)) return null;
+
+                if (name.Equals("Mono.Android", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Mono.Android.Export", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Java.Interop", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("_Microsoft.Android.Resource.Designer", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("StardewMobile.AndroidShim", StringComparison.OrdinalIgnoreCase))
+                {
+                    return shimAssembly;
+                }
+
+                // Match already-loaded assemblies by simple name (handles XNB Version=1.0.0.0 vs 1.6.15.3)
+                foreach (var loaded in AssemblyLoadContext.Default.Assemblies)
+                {
+                    if (string.Equals(loaded.GetName().Name, name, StringComparison.OrdinalIgnoreCase))
+                        return loaded;
+                }
+
+                if (name.Equals("StardewValley", StringComparison.OrdinalIgnoreCase) && File.Exists(gameDllPath))
+                    return AssemblyLoadContext.Default.LoadFromAssemblyPath(gameDllPath);
+
+                string candidate = Path.Combine(gameDataDir, name + ".dll");
+                if (File.Exists(candidate))
+                {
+                    HostLogger.Log($"[DefaultALC] Resolving {name} -> {candidate}");
+                    return AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate);
+                }
+                return null;
+            }
+
+            AssemblyLoadContext.Default.Resolving += (_, asmName) => ResolveName(asmName);
+            AppDomain.CurrentDomain.AssemblyResolve += (_, args) => ResolveName(new AssemblyName(args.Name));
+        }
+
+        // Pre-load companion DLLs into Default ALC so MonoGame ContentTypeReaderManager finds them immediately
+        foreach (string companion in new[]
+        {
+            "StardewValley.GameData.dll",
+            "xTile.dll",
+            "BmFont.dll",
+            "Lidgren.Network.dll",
+            "System.Data.HashFunction.Interfaces.dll",
+            "System.Data.HashFunction.Core.dll",
+            "System.Data.HashFunction.xxHash.dll"
+        })
+        {
+            string p = Path.Combine(gameDataDir, companion);
+            if (File.Exists(p))
+            {
+                try
+                {
+                    AssemblyLoadContext.Default.LoadFromAssemblyPath(p);
+                    HostLogger.Log($"[DefaultALC] Pre-loaded {companion}");
+                }
+                catch (Exception ex)
+                {
+                    HostLogger.Log($"[DefaultALC] Pre-load {companion} skipped: {ex.Message}");
+                }
+            }
+        }
+
+        return AssemblyLoadContext.Default.LoadFromAssemblyPath(gameDllPath);
+    }
+
     protected override Assembly? Load(AssemblyName assemblyName)
     {
         string? name = assemblyName.Name;

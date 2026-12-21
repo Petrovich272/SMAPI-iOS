@@ -54,7 +54,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.2) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.3) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -79,9 +79,8 @@ public class Program : UIApplicationDelegate
             Directory.SetCurrentDirectory(gameDataDir);
             MobileGameLoadContext.EnsureRuntimeCompatPatches(gameDll, gameDataDir);
 
-            var alc = new MobileGameLoadContext(gameDataDir);
-            var sdvAsm = alc.LoadFromAssemblyPath(gameDll);
-            HostLogger.Log($"Loaded assembly: {sdvAsm.FullName}");
+            var sdvAsm = MobileGameLoadContext.LoadIntoDefaultContext(gameDll, gameDataDir);
+            HostLogger.Log($"Loaded assembly into Default ALC: {sdvAsm.FullName}");
 
             var mainActivityType = sdvAsm.GetType("StardewValley.MainActivity", throwOnError: true)!;
             var mainActivity = Activator.CreateInstance(mainActivityType)!;
