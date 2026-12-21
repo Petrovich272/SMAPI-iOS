@@ -21,6 +21,12 @@ jobs:
             mkdir -p work
             cp -R src tests work/
           fi
+          for p in patches/*.patch; do
+            if [ -f "$p" ]; then
+              echo "Applying $p"
+              patch -p1 --ignore-whitespace -d work < "$p"
+            fi
+          done
 
       - name: Setup .NET 8 & .NET 10 SDKs
         uses: actions/setup-dotnet@v4
