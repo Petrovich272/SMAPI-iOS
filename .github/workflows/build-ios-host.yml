@@ -52,7 +52,7 @@ jobs:
 
       - name: Install .NET iOS workload
         run: |
-          dotnet workload install ios
+          dotnet workload install ios --version 10.0.100 || dotnet workload install ios
 
       - name: Run AndroidToIosRewriter & Shim unit tests
         working-directory: work
@@ -68,7 +68,8 @@ jobs:
             -r ios-arm64 \
             -p:CodesignRequireProvisioningProfile=false \
             -p:EnableCodeSigning=false \
-            -p:CheckEolWorkloads=false
+            -p:CheckEolWorkloads=false \
+            -p:ValidateXcodeVersion=false
 
       - name: Package unsigned .ipa
         working-directory: work
