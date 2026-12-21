@@ -92,6 +92,15 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
         bool isDxt5 = surfaceFormat is SurfaceFormat.Dxt5 or SurfaceFormat.Dxt5SRgb;
         var targetFormat = (isDxt1 || isDxt3 || isDxt5) ? SurfaceFormat.Color : surfaceFormat;
 
+        bool cropToActual =
+            actualWidth > 0 && actualHeight > 0 &&
+            (actualWidth < width || actualHeight < height) &&
+            targetFormat == SurfaceFormat.Color &&
+            levelCountOutput == 1;
+
+        int finalWidth = cropToActual ? actualWidth : width;
+        int finalHeight = cropToActual ? actualHeight : height;
+
         var mipData = new byte[levelCount][];
         var mipSizes = new int[levelCount];
         for (int level = 0; level < levelCount; level++)
@@ -117,6 +126,12 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
                 dataSize = raw.Length;
             }
 
+            if (cropToActual && level == 0)
+            {
+                raw = CropRgba32(raw, width, height, actualWidth, actualHeight);
+                dataSize = raw.Length;
+            }
+
             mipData[level] = raw;
             mipSizes[level] = dataSize;
         }
@@ -124,8 +139,8 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
         Texture2D texture = existingInstance!;
         RunOnMainThread(() =>
         {
-            texture ??= new Texture2D(graphicsDevice, width, height, levelCountOutput > 1, targetFormat);
-            MonoGameCompatShim.SetImageSize(texture, actualWidth, actualHeight);
+            texture ??= new Texture2D(graphicsDevice, finalWidth, finalHeight, levelCountOutput > 1, targetFormat);
+            MonoGameCompatShim.SetImageSize(texture, finalWidth, finalHeight);
 
             for (int level = 0; level < levelCountOutput; level++)
             {
@@ -134,6 +149,23 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
         });
 
         return texture;
+    }
+
+    private static byte[] CropRgba32(byte[] src, int srcWidth, int srcHeight, int dstWidth, int dstHeight)
+    {
+        int copyW = Math.Min(srcWidth, dstWidth);
+        int copyH = Math.Min(srcHeight, dstHeight);
+        int srcStride = srcWidth * 4;
+        int dstStride = dstWidth * 4;
+        int rowBytes = copyW * 4;
+        byte[] dst = new byte[dstWidth * dstHeight * 4];
+        for (int y = 0; y < copyH; y++)
+        {
+            int srcOff = y * srcStride;
+            if (srcOff + rowBytes > src.Length) break;
+            Buffer.BlockCopy(src, srcOff, dst, y * dstStride, rowBytes);
+        }
+        return dst;
     }
 
     private static bool IsPowerOfTwo(int v) => v > 0 && (v & (v - 1)) == 0;

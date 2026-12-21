@@ -42,8 +42,12 @@ public static class IosMobilePlatformBridge
             .FirstOrDefault(w => w.IsKeyWindow);
         if (win != null)
         {
+            // Match official Stardew Valley iOS MobileDisplay.iOS_SetDisplaySettings (64-72px)
+            // instead of raw 3x physical safe-area pixels (~180px) which over-widens the vertical toolbar.
             var scale = (float)UIKit.UIScreen.MainScreen.NativeScale;
-            return ((int)(win.SafeAreaInsets.Left * scale), (int)(win.SafeAreaInsets.Right * scale));
+            int left = Math.Min((int)(win.SafeAreaInsets.Left * scale), 72);
+            int right = Math.Min((int)(win.SafeAreaInsets.Right * scale), 72);
+            return (left, right);
         }
 #endif
         return (0, 0);
