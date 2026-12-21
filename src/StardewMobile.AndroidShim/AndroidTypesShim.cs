@@ -56,6 +56,17 @@ namespace Java.Util
         public string Language { get; }
         public Locale(string language) => Language = language;
     }
+
+    namespace Jar
+    {
+        public class JarFile : Java.Lang.Object { }
+        public class Attributes : Java.Lang.Object { }
+    }
+}
+
+namespace Java.Time
+{
+    public class Instant : Java.Lang.Object { }
 }
 
 namespace Java.IO
@@ -147,6 +158,18 @@ namespace Android.Net
 
 namespace Android.Util
 {
+    public static class Log
+    {
+        public static int Debug(string? tag, string? msg)
+        {
+            Console.WriteLine($"[{tag ?? "SMAPI"}] {msg}");
+            return 0;
+        }
+        public static int Info(string? tag, string? msg) => Debug(tag, msg);
+        public static int Warn(string? tag, string? msg) => Debug(tag, msg);
+        public static int Error(string? tag, string? msg) => Debug(tag, msg);
+    }
+
     public interface IAttributeSet { }
 
     public enum DisplayMetricsDensity
@@ -215,6 +238,7 @@ namespace Android.Content.PM
 
     public enum LaunchMode { Standard = 0, SingleTop = 1, SingleTask = 2, SingleInstance = 3 }
     public enum PackageInfoFlags { None = 0 }
+    public enum PackageInfoFlagsLong : long { None = 0 }
     public enum Permission { Granted = 0, Denied = -1 }
 
     public enum ScreenOrientation
@@ -232,11 +256,20 @@ namespace Android.Content.PM
         public string PackageName { get; set; } = "com.chucklefish.stardewvalley";
         public string VersionName { get; set; } = "1.6.15.3";
         public int VersionCode { get; set; } = 245;
+        public long LongVersionCode => VersionCode;
     }
 
     public class PackageManager : Java.Lang.Object
     {
+        public sealed class PackageInfoFlags : Java.Lang.Object
+        {
+            public long Value { get; }
+            private PackageInfoFlags(long v) => Value = v;
+            public static PackageInfoFlags Of(PackageInfoFlagsLong flags) => new((long)flags);
+        }
+
         public Permission CheckPermission(string permName, string pkgName) => Permission.Granted;
+        public PackageInfo GetPackageInfo(string packageName, Android.Content.PM.PackageInfoFlags flags) => new() { PackageName = packageName };
         public PackageInfo GetPackageInfo(string packageName, PackageInfoFlags flags) => new() { PackageName = packageName };
     }
 }
@@ -461,6 +494,7 @@ namespace Android.Content
             "vibrator" => new Android.OS.Vibrator(),
             "power" => new Android.OS.PowerManager(),
             "window" => new Android.Views.IosWindowManager(),
+            "activity" => new Android.App.ActivityManager(),
             _ => null
         };
 
@@ -489,6 +523,7 @@ namespace Android.OS
 {
     public enum BuildVersionCodes
     {
+        Kitkat = 19,
         Lollipop = 21,
         M = 23,
         N = 24,
@@ -581,7 +616,7 @@ namespace Android.Views
     public enum ViewStates { Visible = 0, Invisible = 4, Gone = 8 }
     public enum WindowFeatures { NoTitle = 1 }
     [Flags]
-    public enum WindowManagerFlags { KeepScreenOn = 0x80, Fullscreen = 0x400, TranslucentStatus = 0x04000000, TranslucentNavigation = 0x08000000 }
+    public enum WindowManagerFlags { KeepScreenOn = 0x80, Fullscreen = 0x400, ForceNotFullscreen = 0x800, TranslucentStatus = 0x04000000, TranslucentNavigation = 0x08000000 }
 
     public class DisplayCutout : Java.Lang.Object
     {
@@ -786,6 +821,30 @@ namespace Android.App
         public static Android.Content.Context Context { get; } = new Application();
     }
 
+    public abstract class Service : Android.Content.ContextWrapper
+    {
+        public const string ActivityService = "activity";
+    }
+
+    public class ActivityManager : Java.Lang.Object
+    {
+        public class MemoryInfo : Java.Lang.Object
+        {
+            public long TotalMem { get; set; }
+            public long AvailMem { get; set; }
+            public bool LowMemory { get; set; }
+        }
+
+        public void GetMemoryInfo(MemoryInfo outInfo)
+        {
+            var gcInfo = GC.GetGCMemoryInfo();
+            outInfo.TotalMem = gcInfo.TotalAvailableMemoryBytes > 0 ? gcInfo.TotalAvailableMemoryBytes : 4L * 1024 * 1024 * 1024;
+            long used = GC.GetTotalMemory(false);
+            outInfo.AvailMem = Math.Max(0, outInfo.TotalMem - used);
+            outInfo.LowMemory = outInfo.AvailMem < 256L * 1024 * 1024;
+        }
+    }
+
     public class Activity : Android.Content.ContextWrapper
     {
         public static Activity? CurrentHost { get; set; }
@@ -796,7 +855,7 @@ namespace Android.App
         public Android.Content.PM.ScreenOrientation RequestedOrientation { get; set; }
 
         public virtual bool RequestWindowFeature(Android.Views.WindowFeatures featureId) => true;
-        public virtual void SetContentView(Android.Views.View view) { }
+        public virtual void SetContentView(Android.Views.View? view) { }
         public virtual void RequestPermissions(string[] permissions, int requestCode) { }
         public virtual bool ShouldShowRequestPermissionRationale(string permission) => false;
         public virtual void StartActivityForResult(Android.Content.Intent intent, int requestCode) { }
@@ -873,6 +932,26 @@ namespace Com.Google.Licensingservicehelper
 namespace _Microsoft.Android.Resource.Designer
 {
     public class ResourceConstant { }
+}
+
+namespace Android.Provider
+{
+    public static class Settings
+    {
+        public static class Global
+        {
+            public const string AdbEnabled = "adb_enabled";
+            public static int GetInt(Android.Content.ContentResolver? cr, string name, int def) => def;
+        }
+    }
+
+    public static class CalendarContract { }
+}
+
+namespace Android.Renderscripts
+{
+    public class RenderScript : Java.Lang.Object { }
+    public class ScriptGroup : Java.Lang.Object { }
 }
 
 namespace StardewMobile.AndroidShim

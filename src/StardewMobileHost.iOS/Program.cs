@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using CoreGraphics;
 using Foundation;
 using Microsoft.Xna.Framework;
@@ -38,15 +39,16 @@ public class Program : UIApplicationDelegate
     [ThreadStatic]
     private static bool _inFirstChance;
 
-    private void LaunchNativeMobileGame(Action<string> onStatusError)
+    private void LaunchNativeMobileGame(bool useSmapi, Action<string> onStatusError)
     {
         string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
         string gameDll = Path.Combine(gameDataDir, "StardewValley.Mobile.iOS.dll");
+        string smapiDll = Path.Combine(gameDataDir, "StardewModdingAPI.dll");
         string contentDir = Path.Combine(gameDataDir, "Content");
 
         if (!File.Exists(gameDll))
         {
-            onStatusError("StardewValley.Mobile.iOS.dll not found in Documents/GameData/. Tap 'Import GameData.zip' first.");
+            onStatusError("StardewValley.Mobile.iOS.dll not found in Documents/GameData/. Tap 'Import .zip' and select GameData.zip first.");
             return;
         }
         if (!Directory.Exists(contentDir) || !Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Any())
@@ -55,9 +57,14 @@ public class Program : UIApplicationDelegate
             return;
         }
 
+        bool bootSmapi = useSmapi && File.Exists(smapiDll);
+
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.10) ===");
+            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.3.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}) ===");
+            // Ensure host native SkiaSharp assembly is loaded in Default ALC before SMAPI/mods resolve it
+            _ = typeof(SkiaSharp.SKBitmap).Assembly;
+
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -69,7 +76,7 @@ public class Program : UIApplicationDelegate
                 try
                 {
                     var ex = e.Exception;
-                    if (ex is FileNotFoundException fnf && (fnf.Message.Contains(".ru-RU") || fnf.Message.Contains(".en-US")))
+                    if (ex is FileNotFoundException fnf && (fnf.Message.Contains(".ru-RU") || fnf.Message.Contains(".en-US") || fnf.Message.Contains("XmlSerializers")))
                         return;
                     HostLogger.Log($"[1stChance] {ex.GetType().Name}: {ex.Message}");
                 }
@@ -124,6 +131,19 @@ public class Program : UIApplicationDelegate
             mainActivityType.GetMethod("SetPaddingForMenus", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.Invoke(mainActivity, null);
             HostLogger.Log("MobileDisplay & menu padding initialized.");
 
+            if (bootSmapi)
+            {
+                HostLogger.Log($"Loading SMAPI assembly from {smapiDll}...");
+                var smapiAsm = AssemblyLoadContext.Default.LoadFromAssemblyPath(smapiDll);
+                HostLogger.Log($"Loaded SMAPI: {smapiAsm.FullName}");
+
+                var smapiProgram = smapiAsm.GetType("StardewModdingAPI.Program", throwOnError: true)!;
+                var mainMethod = smapiProgram.GetMethod("Main", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
+                HostLogger.Log("Invoking StardewModdingAPI.Program.Main()...");
+                mainMethod.Invoke(null, new object[] { Array.Empty<string>() });
+                return;
+            }
+
             var runnerType = sdvAsm.GetType("StardewValley.GameRunner", throwOnError: true)!;
             var runner = (Game)Activator.CreateInstance(runnerType)!;
             runnerType.GetField("instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, runner);
@@ -139,7 +159,8 @@ public class Program : UIApplicationDelegate
         }
         catch (Exception ex)
         {
-            string err = $"Boot failed: {ex.GetType().Name}: {ex.Message}\n{ex.InnerException?.Message}\n{ex.StackTrace}";
+            var root = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+            string err = $"Boot failed: {root.GetType().Name}: {root.Message}\n{root.InnerException?.Message}\n{root.StackTrace}";
             HostLogger.Log(err);
             onStatusError(err);
         }
@@ -155,13 +176,14 @@ public class Program : UIApplicationDelegate
 internal sealed class LauncherViewController : UIViewController, IUIDocumentPickerDelegate
 {
     private readonly bool _jit;
-    private readonly Action<Action<string>> _launchAction;
+    private readonly Action<bool, Action<string>> _launchAction;
     private UILabel _statusLabel = null!;
-    private UIButton _launchBtn = null!;
+    private UIButton _launchSmapiBtn = null!;
+    private UIButton _launchVanillaBtn = null!;
     private UIButton _importBtn = null!;
     private UITextView _logView = null!;
 
-    public LauncherViewController(bool jit, Action<Action<string>> launchAction)
+    public LauncherViewController(bool jit, Action<bool, Action<string>> launchAction)
     {
         _jit = jit;
         _launchAction = launchAction;
@@ -175,23 +197,23 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         var stack = new UIStackView
         {
             Axis = UILayoutConstraintAxis.Vertical,
-            Spacing = 12,
+            Spacing = 10,
             Alignment = UIStackViewAlignment.Fill,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
 
         var title = new UILabel
         {
-            Text = "StardewMobile iOS — Phase 2 (Mobile-Rehost)",
+            Text = "StardewMobile iOS v0.3.0 — SMAPI 4.5.2",
             TextColor = UIColor.White,
-            Font = UIFont.BoldSystemFontOfSize(22),
+            Font = UIFont.BoldSystemFontOfSize(20),
             TextAlignment = UITextAlignment.Center
         };
 
         _statusLabel = new UILabel
         {
             TextColor = UIColor.FromRGB(190, 215, 255),
-            Font = UIFont.SystemFontOfSize(14),
+            Font = UIFont.SystemFontOfSize(13),
             Lines = 0,
             TextAlignment = UITextAlignment.Center
         };
@@ -199,11 +221,11 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         var btnRow = new UIStackView
         {
             Axis = UILayoutConstraintAxis.Horizontal,
-            Spacing = 12,
+            Spacing = 8,
             Distribution = UIStackViewDistribution.FillEqually
         };
 
-        _importBtn = MakeButton("Import GameData.zip", UIColor.FromRGB(46, 108, 184));
+        _importBtn = MakeButton("Import .zip", UIColor.FromRGB(46, 108, 184));
         _importBtn.TouchUpInside += (_, _) => OpenZipPicker();
 
         var copyBtn = MakeButton("Copy Log", UIColor.FromRGB(92, 74, 138));
@@ -213,30 +235,22 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
             copyBtn.SetTitle("Copied!", UIControlState.Normal);
         };
 
-        _launchBtn = MakeButton("Launch Stardew", UIColor.FromRGB(42, 148, 86));
-        _launchBtn.TouchUpInside += (_, _) =>
-        {
-            _launchBtn.Enabled = false;
-            _logView.Text = "Booting native mobile Stardew Valley...\n";
-            _launchAction(err =>
-            {
-                InvokeOnMainThread(() =>
-                {
-                    _launchBtn.Enabled = true;
-                    _logView.Text = err;
-                });
-            });
-        };
+        _launchVanillaBtn = MakeButton("Vanilla", UIColor.FromRGB(70, 95, 115));
+        _launchVanillaBtn.TouchUpInside += (_, _) => TriggerLaunch(useSmapi: false);
+
+        _launchSmapiBtn = MakeButton("Launch SMAPI", UIColor.FromRGB(42, 148, 86));
+        _launchSmapiBtn.TouchUpInside += (_, _) => TriggerLaunch(useSmapi: true);
 
         btnRow.AddArrangedSubview(_importBtn);
         btnRow.AddArrangedSubview(copyBtn);
-        btnRow.AddArrangedSubview(_launchBtn);
+        btnRow.AddArrangedSubview(_launchVanillaBtn);
+        btnRow.AddArrangedSubview(_launchSmapiBtn);
 
         _logView = new UITextView
         {
             BackgroundColor = UIColor.FromRGB(12, 18, 30),
             TextColor = UIColor.FromRGB(170, 240, 190),
-            Font = UIFont.FromName("Menlo", 11) ?? UIFont.SystemFontOfSize(11),
+            Font = UIFont.FromName("Menlo", 10.5f) ?? UIFont.SystemFontOfSize(10.5f),
             Editable = false,
             Layer = { CornerRadius = 8 }
         };
@@ -249,14 +263,32 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         NSLayoutConstraint.ActivateConstraints(new[]
         {
-            stack.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor, 16),
-            stack.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -16),
-            stack.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 20),
-            stack.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -20),
-            btnRow.HeightAnchor.ConstraintEqualTo(46)
+            stack.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor, 12),
+            stack.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -12),
+            stack.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 16),
+            stack.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -16),
+            btnRow.HeightAnchor.ConstraintEqualTo(44)
         });
 
         RefreshStatus();
+    }
+
+    private void TriggerLaunch(bool useSmapi)
+    {
+        _launchSmapiBtn.Enabled = false;
+        _launchVanillaBtn.Enabled = false;
+        _logView.Text = useSmapi
+            ? "Booting Stardew Valley with SMAPI 4.5.2...\n"
+            : "Booting Vanilla Stardew Valley...\n";
+        _launchAction(useSmapi, err =>
+        {
+            InvokeOnMainThread(() =>
+            {
+                _launchSmapiBtn.Enabled = true;
+                _launchVanillaBtn.Enabled = true;
+                _logView.Text = err;
+            });
+        });
     }
 
     private static UIButton MakeButton(string title, UIColor bg)
@@ -264,7 +296,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         var btn = UIButton.FromType(UIButtonType.System);
         btn.SetTitle(title, UIControlState.Normal);
         btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(15);
+        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(13.5f);
         btn.BackgroundColor = bg;
         btn.Layer.CornerRadius = 10;
         return btn;
@@ -275,26 +307,46 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
         string contentDir = Path.Combine(gameDataDir, "Content");
         string gameDll = Path.Combine(gameDataDir, "StardewValley.Mobile.iOS.dll");
+        string smapiDll = Path.Combine(gameDataDir, "StardewModdingAPI.dll");
+        string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
 
         int xnbCount = Directory.Exists(contentDir)
             ? Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Count()
             : 0;
         bool hasDll = File.Exists(gameDll);
+        bool hasSmapi = File.Exists(smapiDll);
+        int modCount = Directory.Exists(modsDir)
+            ? Directory.EnumerateFiles(modsDir, "manifest.json", SearchOption.AllDirectories).Count()
+            : 0;
 
-        string jitText = _jit ? "ARM64 JIT (StikDebug Active)" : "0% JIT (Mono Interpreter)";
+        string jitText = _jit ? "ARM64 JIT" : "0% JIT (Interpreter)";
         _statusLabel.Text =
-            $"Mode: {jitText}  |  {RuntimeInformation.FrameworkDescription}\n" +
-            $"Content/*.xnb: {xnbCount}  |  StardewValley.Mobile.iOS.dll: {(hasDll ? "READY" : "MISSING")}";
+            $"Mode: {jitText} | {RuntimeInformation.FrameworkDescription}\n" +
+            $"Game: {(hasDll && xnbCount > 0 ? $"READY ({xnbCount} xnb)" : "MISSING")} | " +
+            $"SMAPI: {(hasSmapi ? "READY" : "NOT INSTALLED")} | Mods: {modCount}";
 
-        _launchBtn.Enabled = hasDll && xnbCount > 0;
-        _launchBtn.Alpha = _launchBtn.Enabled ? 1.0f : 0.45f;
+        bool canBoot = hasDll && xnbCount > 0;
+        _launchVanillaBtn.Enabled = canBoot;
+        _launchVanillaBtn.Alpha = canBoot ? 1.0f : 0.45f;
+        _launchSmapiBtn.Enabled = canBoot && hasSmapi;
+        _launchSmapiBtn.Alpha = (canBoot && hasSmapi) ? 1.0f : 0.45f;
 
         var sb = new System.Text.StringBuilder();
         if (File.Exists(HostLogger.LogPath))
             sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
+
+        string smapiLog = Path.Combine(HostLogger.DocumentsDir, "ErrorLogs", "SMAPI-latest.txt");
+        if (File.Exists(smapiLog))
+        {
+            sb.AppendLine("=== SMAPI-latest.txt (tail) ===");
+            var lines = File.ReadAllLines(smapiLog);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 80)))
+                sb.AppendLine(l);
+        }
+
         if (File.Exists(HostLogger.PrevLogPath))
         {
-            sb.AppendLine("=== PREVIOUS RUN LOG (tail) ===");
+            sb.AppendLine("=== PREVIOUS HOST LOG (tail) ===");
             var lines = File.ReadAllLines(HostLogger.PrevLogPath);
             foreach (var l in lines.Skip(Math.Max(0, lines.Length - 60)))
                 sb.AppendLine(l);
@@ -314,17 +366,16 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
     {
         if (urls.Length == 0 || string.IsNullOrEmpty(urls[0].Path)) return;
         string zipPath = urls[0].Path!;
+        string zipName = Path.GetFileName(zipPath);
         _importBtn.Enabled = false;
-        _logView.Text = $"Extracting {Path.GetFileName(zipPath)} into Documents/GameData/...\nPlease wait...";
+        _logView.Text = $"Inspecting & extracting {zipName}...\nPlease wait...";
 
         Task.Run(() =>
         {
             try
             {
-                string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
-                Directory.CreateDirectory(gameDataDir);
-                ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
-                HostLogger.Log($"Imported archive {Path.GetFileName(zipPath)} -> {gameDataDir}");
+                string summary = ImportArchiveSmart(zipPath, zipName);
+                HostLogger.Log(summary);
                 InvokeOnMainThread(() =>
                 {
                     _importBtn.Enabled = true;
@@ -341,6 +392,65 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
                 });
             }
         });
+    }
+
+    private static string ImportArchiveSmart(string zipPath, string zipName)
+    {
+        using var archive = ZipFile.OpenRead(zipPath);
+        var entries = archive.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+
+        bool hasSmapi = entries.Any(e => e.EndsWith("StardewModdingAPI.dll", StringComparison.OrdinalIgnoreCase));
+        bool hasGameData = entries.Any(e =>
+            e.StartsWith("Content/", StringComparison.OrdinalIgnoreCase) ||
+            e.EndsWith("StardewValley.Mobile.iOS.dll", StringComparison.OrdinalIgnoreCase));
+        bool hasManifest = entries.Any(e =>
+            e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
+            e.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase));
+
+        string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
+        string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
+        Directory.CreateDirectory(gameDataDir);
+        Directory.CreateDirectory(modsDir);
+
+        if (hasSmapi)
+        {
+            // Extract SMAPI runtime into GameData/ and any bundled Mods/ directly into Documents/Mods/
+            foreach (var entry in archive.Entries)
+            {
+                string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.IsNullOrEmpty(norm) || norm.EndsWith('/')) continue;
+
+                string destPath;
+                if (norm.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase))
+                    destPath = Path.Combine(modsDir, norm["Mods/".Length..]);
+                else
+                    destPath = Path.Combine(gameDataDir, norm);
+
+                Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                entry.ExtractToFile(destPath, overwrite: true);
+            }
+            return $"Imported SMAPI package '{zipName}' -> Documents/GameData/ (+ Mods/)";
+        }
+
+        if (hasGameData)
+        {
+            ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
+            return $"Imported GameData archive '{zipName}' -> {gameDataDir}";
+        }
+
+        if (hasManifest)
+        {
+            bool rootManifest = entries.Any(e => e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+            string targetDir = rootManifest
+                ? Path.Combine(modsDir, Path.GetFileNameWithoutExtension(zipName))
+                : modsDir;
+            Directory.CreateDirectory(targetDir);
+            ZipFile.ExtractToDirectory(zipPath, targetDir, overwriteFiles: true);
+            return $"Imported SMAPI Mod '{zipName}' -> {targetDir}";
+        }
+
+        ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
+        return $"Imported archive '{zipName}' -> {gameDataDir}";
     }
 }
 
@@ -384,6 +494,7 @@ internal static class HostLogger
     public static void Init()
     {
         Directory.CreateDirectory(Path.Combine(DocumentsDir, "GameData", "Content"));
+        Directory.CreateDirectory(Path.Combine(DocumentsDir, "GameData", "smapi-internal"));
         Directory.CreateDirectory(Path.Combine(DocumentsDir, "Mods"));
         Directory.CreateDirectory(Path.Combine(DocumentsDir, "Saves"));
         Directory.CreateDirectory(Path.Combine(DocumentsDir, ".config"));
@@ -406,9 +517,9 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.2.10 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.3.0 Boot ({DateTime.UtcNow:O}) ===");
 
-        // Mirror Console.WriteLine / Console.Error from StardewValley directly into our log file
+        // Mirror Console.WriteLine / Console.Error from StardewValley & SMAPI directly into our log file
         Console.SetOut(new MirrorWriter(_writer));
         Console.SetError(new MirrorWriter(_writer));
     }

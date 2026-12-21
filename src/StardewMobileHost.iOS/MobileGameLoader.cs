@@ -206,14 +206,15 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
                     return shimAssembly;
                 }
 
-                // Match already-loaded assemblies by simple name (handles XNB Version=1.0.0.0 vs 1.6.15.3)
+                // Match already-loaded assemblies by simple name (keeps host SkiaSharp/MonoGame/Cecil/Shim)
                 foreach (var loaded in AssemblyLoadContext.Default.Assemblies)
                 {
                     if (string.Equals(loaded.GetName().Name, name, StringComparison.OrdinalIgnoreCase))
                         return loaded;
                 }
 
-                if (name.Equals("StardewValley", StringComparison.OrdinalIgnoreCase) && File.Exists(gameDllPath))
+                if ((name.Equals("StardewValley", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("Stardew Valley", StringComparison.OrdinalIgnoreCase)) && File.Exists(gameDllPath))
                     return AssemblyLoadContext.Default.LoadFromAssemblyPath(gameDllPath);
 
                 string candidate = Path.Combine(gameDataDir, name + ".dll");
@@ -221,6 +222,13 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
                 {
                     HostLogger.Log($"[DefaultALC] Resolving {name} -> {candidate}");
                     return AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate);
+                }
+
+                string smapiInternalCandidate = Path.Combine(gameDataDir, "smapi-internal", name + ".dll");
+                if (File.Exists(smapiInternalCandidate))
+                {
+                    HostLogger.Log($"[DefaultALC] Resolving {name} -> {smapiInternalCandidate}");
+                    return AssemblyLoadContext.Default.LoadFromAssemblyPath(smapiInternalCandidate);
                 }
                 return null;
             }
