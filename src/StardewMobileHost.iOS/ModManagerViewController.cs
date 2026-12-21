@@ -22,10 +22,16 @@ internal static class ModDirectoryService
 {
     public static string ModsDir => Path.Combine(HostLogger.DocumentsDir, "Mods");
 
+    /// <summary>
+    /// Scans Documents/Mods/ for real SMAPI mods (folders containing manifest.json).
+    /// Also auto-merges orphaned config-only folders left behind if a mod saved config after being toggled.
+    /// </summary>
     public static List<InstalledModEntry> ScanMods()
     {
         var list = new List<InstalledModEntry>();
         Directory.CreateDirectory(ModsDir);
+
+        CleanupOrphanConfigFolders();
 
         foreach (string dir in Directory.EnumerateDirectories(ModsDir))
         {
@@ -33,34 +39,34 @@ internal static class ModDirectoryService
             if (string.IsNullOrEmpty(folderName) || folderName.Equals(".smapi", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            string? manifestPath = FindFile(dir, "manifest.json");
+            // Ignore empty/orphan folders that have no manifest.json (prevents ghost duplicate entries)
+            if (manifestPath == null)
+                continue;
+
             bool enabled = !folderName.StartsWith('.');
             string cleanName = enabled ? folderName : folderName.TrimStart('.');
-
-            string? manifestPath = FindFileShallow(dir, "manifest.json");
-            string? configPath = FindFileShallow(dir, "config.json");
+            string? configPath = FindFile(dir, "config.json");
 
             string name = cleanName;
             string version = "";
             string author = "";
 
-            if (manifestPath != null)
+            try
             {
-                try
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath), new JsonDocumentOptions
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath), new JsonDocumentOptions
-                    {
-                        CommentHandling = JsonCommentHandling.Skip,
-                        AllowTrailingCommas = true
-                    });
-                    if (doc.RootElement.TryGetProperty("Name", out var n) && n.ValueKind == JsonValueKind.String)
-                        name = n.GetString() ?? cleanName;
-                    if (doc.RootElement.TryGetProperty("Version", out var v) && v.ValueKind == JsonValueKind.String)
-                        version = v.GetString() ?? "";
-                    if (doc.RootElement.TryGetProperty("Author", out var a) && a.ValueKind == JsonValueKind.String)
-                        author = a.GetString() ?? "";
-                }
-                catch { }
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true
+                });
+                if (doc.RootElement.TryGetProperty("Name", out var n) && n.ValueKind == JsonValueKind.String)
+                    name = n.GetString() ?? cleanName;
+                if (doc.RootElement.TryGetProperty("Version", out var v) && v.ValueKind == JsonValueKind.String)
+                    version = v.GetString() ?? "";
+                if (doc.RootElement.TryGetProperty("Author", out var a) && a.ValueKind == JsonValueKind.String)
+                    author = a.GetString() ?? "";
             }
+            catch { }
 
             list.Add(new InstalledModEntry
             {
@@ -74,7 +80,38 @@ internal static class ModDirectoryService
             });
         }
 
-        return list.OrderByDescending(m => m.IsEnabled).ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        return list
+            .OrderByDescending(m => m.IsEnabled)
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static void CleanupOrphanConfigFolders()
+    {
+        try
+        {
+            foreach (string dir in Directory.EnumerateDirectories(ModsDir))
+            {
+                string name = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(name) || name.StartsWith('.')) continue;
+
+                string dotSibling = Path.Combine(ModsDir, "." + name);
+                if (!Directory.Exists(dotSibling)) continue;
+
+                // If `MyMod` has NO manifest.json while `.MyMod` DOES have manifest.json,
+                // preserve any newer config.json into `.MyMod` and delete the ghost folder.
+                if (FindFile(dir, "manifest.json") == null && FindFile(dotSibling, "manifest.json") != null)
+                {
+                    string orphanCfg = Path.Combine(dir, "config.json");
+                    if (File.Exists(orphanCfg))
+                    {
+                        try { File.Copy(orphanCfg, Path.Combine(dotSibling, "config.json"), overwrite: true); } catch { }
+                    }
+                    try { Directory.Delete(dir, recursive: true); } catch { }
+                }
+            }
+        }
+        catch { }
     }
 
     public static bool ToggleMod(InstalledModEntry mod, bool enable)
@@ -87,15 +124,22 @@ internal static class ModDirectoryService
             string targetPath = Path.Combine(parent, targetName);
             if (string.Equals(mod.FolderPath, targetPath, StringComparison.Ordinal))
                 return true;
+
             if (Directory.Exists(targetPath))
-                return false;
+            {
+                // If target is an orphan folder without manifest.json, remove it safely first
+                if (FindFile(targetPath, "manifest.json") == null)
+                    Directory.Delete(targetPath, recursive: true);
+                else
+                    return false;
+            }
 
             Directory.Move(mod.FolderPath, targetPath);
             mod.FolderPath = targetPath;
             mod.FolderName = targetName;
             mod.IsEnabled = enable;
             if (mod.ConfigPath != null)
-                mod.ConfigPath = FindFileShallow(targetPath, "config.json");
+                mod.ConfigPath = FindFile(targetPath, "config.json");
             return true;
         }
         catch (Exception ex)
@@ -120,7 +164,7 @@ internal static class ModDirectoryService
         }
     }
 
-    private static string? FindFileShallow(string dir, string fileName)
+    private static string? FindFile(string dir, string fileName)
     {
         string direct = Path.Combine(dir, fileName);
         if (File.Exists(direct)) return direct;
@@ -133,330 +177,7 @@ internal static class ModDirectoryService
 }
 
 /// <summary>
-/// Full-featured native iOS Mod Manager: enable/disable mods, delete mods, import .zip mods,
-/// and edit any mod's config.json (both visual form and raw JSON with syntax validation).
-/// </summary>
-internal sealed class ModManagerViewController : UIViewController, IUITableViewDataSource, IUITableViewDelegate, IUIDocumentPickerDelegate
-{
-    private readonly Action? _onChanged;
-    private readonly bool _inGame;
-    private List<InstalledModEntry> _mods = new();
-    private UITableView _table = null!;
-    private UILabel _bannerLabel = null!;
-    private bool _hasModifications;
-
-    private static readonly UIColor BgDark = UIColor.FromRGB(16, 22, 34);
-    private static readonly UIColor CardDark = UIColor.FromRGB(26, 35, 52);
-    private static readonly UIColor GoldAccent = UIColor.FromRGB(236, 188, 92);
-
-    public ModManagerViewController(bool inGame, Action? onChanged = null)
-    {
-        _inGame = inGame;
-        _onChanged = onChanged;
-        ModalPresentationStyle = UIModalPresentationStyle.PageSheet;
-    }
-
-    public override void ViewDidLoad()
-    {
-        base.ViewDidLoad();
-        View!.BackgroundColor = BgDark;
-
-        var header = new UIView { BackgroundColor = UIColor.FromRGB(22, 30, 46), TranslatesAutoresizingMaskIntoConstraints = false };
-        var title = new UILabel
-        {
-            Text = "SMAPI Mod Manager",
-            TextColor = GoldAccent,
-            Font = UIFont.BoldSystemFontOfSize(18),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        var importBtn = MakeHeaderBtn("+ Import .zip", UIColor.FromRGB(46, 118, 196));
-        importBtn.TouchUpInside += (_, _) => OpenModPicker();
-
-        var doneBtn = MakeHeaderBtn("Done", UIColor.FromRGB(52, 148, 92));
-        doneBtn.TouchUpInside += (_, _) =>
-        {
-            _onChanged?.Invoke();
-            DismissViewController(true, null);
-        };
-
-        header.AddSubview(title);
-        header.AddSubview(importBtn);
-        header.AddSubview(doneBtn);
-
-        _bannerLabel = new UILabel
-        {
-            Text = _inGame
-                ? "Toggle mods, edit config.json, or import .zip (restart app to reload toggled mods)"
-                : "Toggle mods, edit config.json, or import .zip before launching SMAPI",
-            TextColor = UIColor.FromRGB(175, 198, 232),
-            Font = UIFont.SystemFontOfSize(12),
-            Lines = 0,
-            TextAlignment = UITextAlignment.Center,
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        _table = new UITableView(CGRect.Empty, UITableViewStyle.Plain)
-        {
-            BackgroundColor = BgDark,
-            SeparatorColor = UIColor.FromRGBA(255, 255, 255, 26),
-            RowHeight = 72,
-            DataSource = this,
-            Delegate = this,
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        View.AddSubview(header);
-        View.AddSubview(_bannerLabel);
-        View.AddSubview(_table);
-
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            header.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor),
-            header.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor),
-            header.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor),
-            header.HeightAnchor.ConstraintEqualTo(54),
-
-            title.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            title.LeadingAnchor.ConstraintEqualTo(header.LeadingAnchor, 16),
-
-            doneBtn.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            doneBtn.TrailingAnchor.ConstraintEqualTo(header.TrailingAnchor, -14),
-            doneBtn.HeightAnchor.ConstraintEqualTo(34),
-
-            importBtn.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            importBtn.TrailingAnchor.ConstraintEqualTo(doneBtn.LeadingAnchor, -8),
-            importBtn.HeightAnchor.ConstraintEqualTo(34),
-
-            _bannerLabel.TopAnchor.ConstraintEqualTo(header.BottomAnchor, 8),
-            _bannerLabel.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 14),
-            _bannerLabel.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -14),
-
-            _table.TopAnchor.ConstraintEqualTo(_bannerLabel.BottomAnchor, 8),
-            _table.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor),
-            _table.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor),
-            _table.BottomAnchor.ConstraintEqualTo(View.BottomAnchor)
-        });
-
-        ReloadMods();
-    }
-
-    private void ReloadMods()
-    {
-        _mods = ModDirectoryService.ScanMods();
-        _table.ReloadData();
-        if (_hasModifications && _inGame)
-        {
-            _bannerLabel.Text = "Changes saved! Restart the app so SMAPI loads the updated mod list.";
-            _bannerLabel.TextColor = GoldAccent;
-        }
-    }
-
-    private static UIButton MakeHeaderBtn(string title, UIColor bg)
-    {
-        var btn = UIButton.FromType(UIButtonType.System);
-        btn.SetTitle($"  {title}  ", UIControlState.Normal);
-        btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(13);
-        btn.BackgroundColor = bg;
-        btn.Layer.CornerRadius = 8;
-        btn.TranslatesAutoresizingMaskIntoConstraints = false;
-        return btn;
-    }
-
-    public nint RowsInSection(UITableView tableView, nint section) => _mods.Count;
-
-    public UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
-    {
-        var mod = _mods[indexPath.Row];
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
-        {
-            BackgroundColor = BgDark,
-            SelectionStyle = UITableViewCellSelectionStyle.None
-        };
-
-        var card = new UIView
-        {
-            BackgroundColor = CardDark,
-            Layer =
-            {
-                CornerRadius = 11,
-                BorderWidth = 1f,
-                BorderColor = mod.IsEnabled
-                    ? UIColor.FromRGBA(90, 200, 140, 90).CGColor
-                    : UIColor.FromRGBA(160, 170, 190, 50).CGColor
-            },
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        var nameLbl = new UILabel
-        {
-            Text = mod.DisplayName,
-            TextColor = mod.IsEnabled ? UIColor.White : UIColor.FromRGB(145, 155, 170),
-            Font = UIFont.BoldSystemFontOfSize(15),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        string sub = string.IsNullOrEmpty(mod.Version) ? mod.FolderName : $"v{mod.Version}";
-        if (!string.IsNullOrEmpty(mod.Author)) sub += $"  ·  {mod.Author}";
-        if (!mod.IsEnabled) sub += "  ·  DISABLED";
-
-        var subLbl = new UILabel
-        {
-            Text = sub,
-            TextColor = UIColor.FromRGB(160, 180, 210),
-            Font = UIFont.SystemFontOfSize(12),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-
-        var toggle = new UISwitch
-        {
-            On = mod.IsEnabled,
-            OnTintColor = UIColor.FromRGB(48, 168, 102),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-        toggle.ValueChanged += (_, _) =>
-        {
-            if (ModDirectoryService.ToggleMod(mod, toggle.On))
-            {
-                _hasModifications = true;
-                ReloadMods();
-            }
-            else
-            {
-                toggle.SetState(mod.IsEnabled, animated: true);
-            }
-        };
-
-        var delBtn = UIButton.FromType(UIButtonType.System);
-        delBtn.SetTitle("✕", UIControlState.Normal);
-        delBtn.SetTitleColor(UIColor.FromRGB(255, 120, 120), UIControlState.Normal);
-        delBtn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(14);
-        delBtn.BackgroundColor = UIColor.FromRGBA(180, 50, 60, 70);
-        delBtn.Layer.CornerRadius = 8;
-        delBtn.TranslatesAutoresizingMaskIntoConstraints = false;
-        delBtn.TouchUpInside += (_, _) => ConfirmDelete(mod);
-
-        var cfgBtn = UIButton.FromType(UIButtonType.System);
-        cfgBtn.SetTitle("Config", UIControlState.Normal);
-        cfgBtn.SetTitleColor(UIColor.FromRGB(24, 24, 30), UIControlState.Normal);
-        cfgBtn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(12.5f);
-        cfgBtn.BackgroundColor = mod.ConfigPath != null ? GoldAccent : UIColor.FromRGB(70, 78, 92);
-        cfgBtn.Enabled = mod.ConfigPath != null;
-        cfgBtn.Alpha = mod.ConfigPath != null ? 1.0f : 0.35f;
-        cfgBtn.Layer.CornerRadius = 8;
-        cfgBtn.TranslatesAutoresizingMaskIntoConstraints = false;
-        cfgBtn.TouchUpInside += (_, _) =>
-        {
-            if (mod.ConfigPath != null)
-            {
-                var editor = new ModConfigEditorViewController(mod.DisplayName, mod.ConfigPath, () =>
-                {
-                    _hasModifications = true;
-                    _onChanged?.Invoke();
-                });
-                PresentViewController(editor, true, null);
-            }
-        };
-
-        card.AddSubview(nameLbl);
-        card.AddSubview(subLbl);
-        card.AddSubview(cfgBtn);
-        card.AddSubview(toggle);
-        card.AddSubview(delBtn);
-        cell.ContentView.AddSubview(card);
-
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            card.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 5),
-            card.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -5),
-            card.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LeadingAnchor, 12),
-            card.TrailingAnchor.ConstraintEqualTo(cell.ContentView.TrailingAnchor, -12),
-
-            delBtn.CenterYAnchor.ConstraintEqualTo(card.CenterYAnchor),
-            delBtn.TrailingAnchor.ConstraintEqualTo(card.TrailingAnchor, -10),
-            delBtn.WidthAnchor.ConstraintEqualTo(32),
-            delBtn.HeightAnchor.ConstraintEqualTo(32),
-
-            toggle.CenterYAnchor.ConstraintEqualTo(card.CenterYAnchor),
-            toggle.TrailingAnchor.ConstraintEqualTo(delBtn.LeadingAnchor, -10),
-
-            cfgBtn.CenterYAnchor.ConstraintEqualTo(card.CenterYAnchor),
-            cfgBtn.TrailingAnchor.ConstraintEqualTo(toggle.LeadingAnchor, -10),
-            cfgBtn.WidthAnchor.ConstraintEqualTo(64),
-            cfgBtn.HeightAnchor.ConstraintEqualTo(32),
-
-            nameLbl.TopAnchor.ConstraintEqualTo(card.TopAnchor, 11),
-            nameLbl.LeadingAnchor.ConstraintEqualTo(card.LeadingAnchor, 12),
-            nameLbl.TrailingAnchor.ConstraintEqualTo(cfgBtn.LeadingAnchor, -8),
-
-            subLbl.TopAnchor.ConstraintEqualTo(nameLbl.BottomAnchor, 3),
-            subLbl.LeadingAnchor.ConstraintEqualTo(card.LeadingAnchor, 12),
-            subLbl.TrailingAnchor.ConstraintEqualTo(cfgBtn.LeadingAnchor, -8)
-        });
-
-        return cell;
-    }
-
-    private void ConfirmDelete(InstalledModEntry mod)
-    {
-        var alert = UIAlertController.Create(
-            $"Delete {mod.DisplayName}?",
-            $"This permanently removes '{mod.FolderName}' from Documents/Mods/.",
-            UIAlertControllerStyle.Alert);
-        alert.AddAction(UIAlertAction.Create("Cancel", UIAlertActionStyle.Cancel, null));
-        alert.AddAction(UIAlertAction.Create("Delete", UIAlertActionStyle.Destructive, _ =>
-        {
-            if (ModDirectoryService.DeleteMod(mod))
-            {
-                _hasModifications = true;
-                ReloadMods();
-            }
-        }));
-        PresentViewController(alert, true, null);
-    }
-
-    private void OpenModPicker()
-    {
-        var picker = new UIDocumentPickerViewController(new[] { UTTypes.Zip, UTTypes.Archive }, asCopy: true);
-        picker.Delegate = this;
-        PresentViewController(picker, true, null);
-    }
-
-    [Export("documentPicker:didPickDocumentsAtURLs:")]
-    public void DidPickDocument(UIDocumentPickerViewController controller, NSUrl[] urls)
-    {
-        if (urls.Length == 0 || string.IsNullOrEmpty(urls[0].Path)) return;
-        string zipPath = urls[0].Path!;
-        string zipName = Path.GetFileName(zipPath);
-
-        Task.Run(() =>
-        {
-            try
-            {
-                string msg = LauncherViewController.ImportArchiveSmart(zipPath, zipName);
-                HostLogger.Log(msg);
-                InvokeOnMainThread(() =>
-                {
-                    _hasModifications = true;
-                    ReloadMods();
-                });
-            }
-            catch (Exception ex)
-            {
-                InvokeOnMainThread(() =>
-                {
-                    var alert = UIAlertController.Create("Import Failed", ex.Message, UIAlertControllerStyle.Alert);
-                    alert.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
-                    PresentViewController(alert, true, null);
-                });
-            }
-        });
-    }
-}
-
-/// <summary>
-/// Dual-mode config.json editor: Visual form (auto-generated switches/fields for flat keys) + Raw JSON editor.
+/// Clean native iOS InsetGrouped config.json editor (Visual Form + Raw JSON).
 /// </summary>
 internal sealed class ModConfigEditorViewController : UIViewController
 {
@@ -476,110 +197,106 @@ internal sealed class ModConfigEditorViewController : UIViewController
         _modName = modName;
         _configPath = configPath;
         _onSaved = onSaved;
-        ModalPresentationStyle = UIModalPresentationStyle.PageSheet;
+        Title = modName;
     }
 
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        View!.BackgroundColor = UIColor.FromRGB(16, 22, 34);
+        View!.BackgroundColor = UIColor.SystemGroupedBackground;
 
-        var header = new UIView { BackgroundColor = UIColor.FromRGB(22, 30, 46), TranslatesAutoresizingMaskIntoConstraints = false };
-        var title = new UILabel
-        {
-            Text = $"{_modName} — config.json",
-            TextColor = UIColor.FromRGB(236, 188, 92),
-            Font = UIFont.BoldSystemFontOfSize(15),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
+        NavigationItem.LargeTitleDisplayMode = UINavigationItemLargeTitleDisplayMode.Never;
+        if (NavigationController == null || NavigationController.ViewControllers.Length <= 1)
+            NavigationItem.LeftBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Cancel, (_, _) => DismissOrPop());
+        NavigationItem.RightBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Save, (_, _) => SaveConfig());
 
-        var cancelBtn = MakeBtn("Cancel", UIColor.FromRGB(74, 84, 102));
-        cancelBtn.TouchUpInside += (_, _) => DismissViewController(true, null);
-
-        var saveBtn = MakeBtn("Save", UIColor.FromRGB(46, 152, 92));
-        saveBtn.TouchUpInside += (_, _) => SaveConfig();
-
-        header.AddSubview(title);
-        header.AddSubview(cancelBtn);
-        header.AddSubview(saveBtn);
-
-        _modeSegment = new UISegmentedControl(new[] { "Visual Form", "Raw JSON" })
+        _modeSegment = new UISegmentedControl(new[] { "Настройки", "JSON" })
         {
             SelectedSegment = 0,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
         _modeSegment.ValueChanged += (_, _) => SwitchMode();
 
-        _visualScroll = new UIScrollView { TranslatesAutoresizingMaskIntoConstraints = false };
+        _visualScroll = new UIScrollView
+        {
+            AlwaysBounceVertical = true,
+            KeyboardDismissMode = UIScrollViewKeyboardDismissMode.Interactive,
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
         _visualStack = new UIStackView
         {
             Axis = UILayoutConstraintAxis.Vertical,
-            Spacing = 10,
+            Spacing = 1,
             Alignment = UIStackViewAlignment.Fill,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
-        _visualScroll.AddSubview(_visualStack);
+
+        var cardContainer = new UIView
+        {
+            BackgroundColor = UIColor.Separator,
+            ClipsToBounds = true,
+            Layer = { CornerRadius = 12 },
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+        cardContainer.AddSubview(_visualStack);
+        _visualScroll.AddSubview(cardContainer);
 
         _rawTextView = new UITextView
         {
-            BackgroundColor = UIColor.FromRGB(11, 16, 26),
-            TextColor = UIColor.FromRGB(178, 240, 198),
-            Font = UIFont.FromName("Menlo", 12) ?? UIFont.SystemFontOfSize(12),
+            BackgroundColor = UIColor.SecondarySystemGroupedBackground,
+            TextColor = UIColor.Label,
+            Font = UIFont.MonospacedSystemFontOfSize(13, UIFontWeight.Regular),
             AutocapitalizationType = UITextAutocapitalizationType.None,
             AutocorrectionType = UITextAutocorrectionType.No,
             SmartQuotesType = UITextSmartQuotesType.No,
             SmartDashesType = UITextSmartDashesType.No,
+            TextContainerInset = new UIEdgeInsets(12, 12, 12, 12),
             Hidden = true,
-            Layer = { CornerRadius = 10 },
+            Layer = { CornerRadius = 12 },
             TranslatesAutoresizingMaskIntoConstraints = false
         };
 
-        View.AddSubview(header);
         View.AddSubview(_modeSegment);
         View.AddSubview(_visualScroll);
         View.AddSubview(_rawTextView);
 
         NSLayoutConstraint.ActivateConstraints(new[]
         {
-            header.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor),
-            header.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor),
-            header.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor),
-            header.HeightAnchor.ConstraintEqualTo(52),
-
-            cancelBtn.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            cancelBtn.LeadingAnchor.ConstraintEqualTo(header.LeadingAnchor, 12),
-            cancelBtn.HeightAnchor.ConstraintEqualTo(32),
-
-            saveBtn.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            saveBtn.TrailingAnchor.ConstraintEqualTo(header.TrailingAnchor, -12),
-            saveBtn.HeightAnchor.ConstraintEqualTo(32),
-
-            title.CenterYAnchor.ConstraintEqualTo(header.CenterYAnchor),
-            title.LeadingAnchor.ConstraintEqualTo(cancelBtn.TrailingAnchor, 10),
-            title.TrailingAnchor.ConstraintEqualTo(saveBtn.LeadingAnchor, -10),
-
-            _modeSegment.TopAnchor.ConstraintEqualTo(header.BottomAnchor, 10),
+            _modeSegment.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor, 12),
             _modeSegment.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 16),
             _modeSegment.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -16),
 
-            _visualScroll.TopAnchor.ConstraintEqualTo(_modeSegment.BottomAnchor, 10),
-            _visualScroll.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 14),
-            _visualScroll.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -14),
+            _visualScroll.TopAnchor.ConstraintEqualTo(_modeSegment.BottomAnchor, 14),
+            _visualScroll.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 16),
+            _visualScroll.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -16),
             _visualScroll.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -12),
 
-            _visualStack.TopAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.TopAnchor),
-            _visualStack.BottomAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.BottomAnchor),
-            _visualStack.LeadingAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.LeadingAnchor),
-            _visualStack.TrailingAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.TrailingAnchor),
-            _visualStack.WidthAnchor.ConstraintEqualTo(_visualScroll.FrameLayoutGuide.WidthAnchor),
+            cardContainer.TopAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.TopAnchor),
+            cardContainer.BottomAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.BottomAnchor),
+            cardContainer.LeadingAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.LeadingAnchor),
+            cardContainer.TrailingAnchor.ConstraintEqualTo(_visualScroll.ContentLayoutGuide.TrailingAnchor),
+            cardContainer.WidthAnchor.ConstraintEqualTo(_visualScroll.FrameLayoutGuide.WidthAnchor),
 
-            _rawTextView.TopAnchor.ConstraintEqualTo(_modeSegment.BottomAnchor, 10),
-            _rawTextView.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 14),
-            _rawTextView.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -14),
+            _visualStack.TopAnchor.ConstraintEqualTo(cardContainer.TopAnchor),
+            _visualStack.BottomAnchor.ConstraintEqualTo(cardContainer.BottomAnchor),
+            _visualStack.LeadingAnchor.ConstraintEqualTo(cardContainer.LeadingAnchor),
+            _visualStack.TrailingAnchor.ConstraintEqualTo(cardContainer.TrailingAnchor),
+
+            _rawTextView.TopAnchor.ConstraintEqualTo(_modeSegment.BottomAnchor, 14),
+            _rawTextView.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 16),
+            _rawTextView.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -16),
             _rawTextView.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -12)
         });
 
         LoadConfigText();
+    }
+
+    private void DismissOrPop()
+    {
+        if (NavigationController != null && NavigationController.ViewControllers.Length > 1)
+            NavigationController.PopViewController(true);
+        else
+            DismissViewController(true, null);
     }
 
     private void LoadConfigText()
@@ -628,8 +345,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
             {
                 var row = new UIView
                 {
-                    BackgroundColor = UIColor.FromRGB(26, 35, 52),
-                    Layer = { CornerRadius = 10 },
+                    BackgroundColor = UIColor.SecondarySystemGroupedBackground,
                     TranslatesAutoresizingMaskIntoConstraints = false
                 };
                 row.HeightAnchor.ConstraintEqualTo(48).Active = true;
@@ -637,8 +353,8 @@ internal sealed class ModConfigEditorViewController : UIViewController
                 var lbl = new UILabel
                 {
                     Text = key,
-                    TextColor = UIColor.White,
-                    Font = UIFont.SystemFontOfSize(13.5f),
+                    TextColor = UIColor.Label,
+                    Font = UIFont.SystemFontOfSize(15),
                     TranslatesAutoresizingMaskIntoConstraints = false
                 };
                 row.AddSubview(lbl);
@@ -648,48 +364,45 @@ internal sealed class ModConfigEditorViewController : UIViewController
                     var sw = new UISwitch
                     {
                         On = boolVal,
-                        OnTintColor = UIColor.FromRGB(48, 168, 102),
                         TranslatesAutoresizingMaskIntoConstraints = false
                     };
                     row.AddSubview(sw);
                     NSLayoutConstraint.ActivateConstraints(new[]
                     {
                         lbl.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                        lbl.LeadingAnchor.ConstraintEqualTo(row.LeadingAnchor, 12),
-                        lbl.TrailingAnchor.ConstraintEqualTo(sw.LeadingAnchor, -8),
+                        lbl.LeadingAnchor.ConstraintEqualTo(row.LeadingAnchor, 16),
+                        lbl.TrailingAnchor.ConstraintEqualTo(sw.LeadingAnchor, -12),
                         sw.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                        sw.TrailingAnchor.ConstraintEqualTo(row.TrailingAnchor, -12)
+                        sw.TrailingAnchor.ConstraintEqualTo(row.TrailingAnchor, -16)
                     });
                     _visualApplyActions.Add(() => _jsonRoot![key] = JsonValue.Create(sw.On));
                 }
                 else
                 {
-                    bool isInt = jv.TryGetValue<long>(out long lVal);
-                    bool isDbl = !isInt && jv.TryGetValue<double>(out double dVal);
+                    bool isInt = jv.TryGetValue<long>(out _);
+                    bool isDbl = !isInt && jv.TryGetValue<double>(out _);
                     string textVal = jv.TryGetValue<string>(out string? sVal) ? (sVal ?? "") : jv.ToJsonString();
 
                     var tf = new UITextField
                     {
                         Text = textVal,
-                        TextColor = UIColor.FromRGB(236, 210, 140),
-                        BackgroundColor = UIColor.FromRGB(16, 22, 34),
-                        Font = UIFont.FromName("Menlo", 13) ?? UIFont.SystemFontOfSize(13),
+                        TextColor = UIColor.SecondaryLabel,
+                        Font = UIFont.SystemFontOfSize(15),
                         TextAlignment = UITextAlignment.Right,
                         AutocapitalizationType = UITextAutocapitalizationType.None,
                         AutocorrectionType = UITextAutocorrectionType.No,
-                        BorderStyle = UITextBorderStyle.RoundedRect,
+                        BorderStyle = UITextBorderStyle.None,
                         TranslatesAutoresizingMaskIntoConstraints = false
                     };
                     row.AddSubview(tf);
                     NSLayoutConstraint.ActivateConstraints(new[]
                     {
                         lbl.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                        lbl.LeadingAnchor.ConstraintEqualTo(row.LeadingAnchor, 12),
-                        lbl.TrailingAnchor.ConstraintEqualTo(tf.LeadingAnchor, -8),
+                        lbl.LeadingAnchor.ConstraintEqualTo(row.LeadingAnchor, 16),
+                        lbl.TrailingAnchor.ConstraintEqualTo(tf.LeadingAnchor, -12),
                         tf.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                        tf.TrailingAnchor.ConstraintEqualTo(row.TrailingAnchor, -10),
-                        tf.WidthAnchor.ConstraintEqualTo(145),
-                        tf.HeightAnchor.ConstraintEqualTo(32)
+                        tf.TrailingAnchor.ConstraintEqualTo(row.TrailingAnchor, -16),
+                        tf.WidthAnchor.ConstraintGreaterThanOrEqualTo(110)
                     });
 
                     _visualApplyActions.Add(() =>
@@ -711,15 +424,27 @@ internal sealed class ModConfigEditorViewController : UIViewController
 
         if (nestedCount > 0)
         {
+            var noteRow = new UIView
+            {
+                BackgroundColor = UIColor.SecondarySystemGroupedBackground,
+                TranslatesAutoresizingMaskIntoConstraints = false
+            };
+            noteRow.HeightAnchor.ConstraintEqualTo(44).Active = true;
             var note = new UILabel
             {
-                Text = $"+ {nestedCount} nested section(s) — switch to 'Raw JSON' tab to edit them directly.",
-                TextColor = UIColor.FromRGB(150, 175, 210),
-                Font = UIFont.SystemFontOfSize(12),
-                Lines = 0,
-                TextAlignment = UITextAlignment.Center
+                Text = $"Ещё {nestedCount} вложенных разделов доступны во вкладке JSON",
+                TextColor = UIColor.SecondaryLabel,
+                Font = UIFont.SystemFontOfSize(13),
+                TranslatesAutoresizingMaskIntoConstraints = false
             };
-            _visualStack.AddArrangedSubview(note);
+            noteRow.AddSubview(note);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                note.CenterYAnchor.ConstraintEqualTo(noteRow.CenterYAnchor),
+                note.LeadingAnchor.ConstraintEqualTo(noteRow.LeadingAnchor, 16),
+                note.TrailingAnchor.ConstraintEqualTo(noteRow.TrailingAnchor, -16)
+            });
+            _visualStack.AddArrangedSubview(noteRow);
         }
     }
 
@@ -756,7 +481,6 @@ internal sealed class ModConfigEditorViewController : UIViewController
             else
             {
                 string raw = _rawTextView.Text ?? "{}";
-                // Validate JSON syntax before saving
                 using var _ = JsonDocument.Parse(raw, new JsonDocumentOptions
                 {
                     CommentHandling = JsonCommentHandling.Skip,
@@ -767,25 +491,83 @@ internal sealed class ModConfigEditorViewController : UIViewController
 
             File.WriteAllText(_configPath, output);
             _onSaved?.Invoke();
-            DismissViewController(true, null);
+            DismissOrPop();
         }
         catch (Exception ex)
         {
-            var alert = UIAlertController.Create("Invalid JSON", ex.Message, UIAlertControllerStyle.Alert);
+            var alert = UIAlertController.Create("Ошибка JSON", ex.Message, UIAlertControllerStyle.Alert);
             alert.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
             PresentViewController(alert, true, null);
         }
     }
+}
 
-    private static UIButton MakeBtn(string title, UIColor bg)
+/// <summary>
+/// Clean modal log viewer (only shown when user opens Logs from Launcher Tools).
+/// </summary>
+internal sealed class LogViewerViewController : UIViewController
+{
+    public override void ViewDidLoad()
     {
-        var btn = UIButton.FromType(UIButtonType.System);
-        btn.SetTitle($"  {title}  ", UIControlState.Normal);
-        btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(13);
-        btn.BackgroundColor = bg;
-        btn.Layer.CornerRadius = 8;
-        btn.TranslatesAutoresizingMaskIntoConstraints = false;
-        return btn;
+        base.ViewDidLoad();
+        Title = "Журнал SMAPI";
+        NavigationItem.LargeTitleDisplayMode = UINavigationItemLargeTitleDisplayMode.Never;
+        View!.BackgroundColor = UIColor.SystemBackground;
+
+        NavigationItem.RightBarButtonItem = new UIBarButtonItem(
+            UIImage.GetSystemImage("doc.on.doc"),
+            UIBarButtonItemStyle.Plain,
+            (_, _) =>
+            {
+                UIPasteboard.General.String = BuildLogText();
+                var ok = UIAlertController.Create("Скопировано", "Лог скопирован в буфер обмена.", UIAlertControllerStyle.Alert);
+                ok.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
+                PresentViewController(ok, true, null);
+            });
+
+        var tv = new UITextView
+        {
+            Editable = false,
+            BackgroundColor = UIColor.SystemBackground,
+            TextColor = UIColor.Label,
+            Font = UIFont.MonospacedSystemFontOfSize(11, UIFontWeight.Regular),
+            Text = BuildLogText(),
+            TextContainerInset = new UIEdgeInsets(12, 12, 12, 12),
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+        View.AddSubview(tv);
+
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            tv.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor),
+            tv.BottomAnchor.ConstraintEqualTo(View.BottomAnchor),
+            tv.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor),
+            tv.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor)
+        });
+    }
+
+    public static string BuildLogText()
+    {
+        var sb = new System.Text.StringBuilder();
+        if (File.Exists(HostLogger.LogPath))
+            sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
+
+        string smapiLog = Path.Combine(HostLogger.DocumentsDir, "ErrorLogs", "SMAPI-latest.txt");
+        if (File.Exists(smapiLog))
+        {
+            sb.AppendLine("=== SMAPI-latest.txt ===");
+            var lines = File.ReadAllLines(smapiLog);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 120)))
+                sb.AppendLine(l);
+        }
+
+        if (File.Exists(HostLogger.PrevLogPath))
+        {
+            sb.AppendLine("=== PREVIOUS HOST LOG ===");
+            var lines = File.ReadAllLines(HostLogger.PrevLogPath);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 60)))
+                sb.AppendLine(l);
+        }
+        return sb.ToString();
     }
 }

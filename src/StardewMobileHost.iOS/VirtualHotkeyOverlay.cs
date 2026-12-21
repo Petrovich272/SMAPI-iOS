@@ -8,12 +8,12 @@ using UIKit;
 namespace StardewMobileHost.iOS;
 
 /// <summary>
-/// Draggable, resizable Frosted-Glass (Stardew Dark Gold) native UIKit overlay for iOS SMAPI:
-/// - Resizable multi-row adaptive hotkey grid (drag corner handle to widen/heighten and see many keys at once)
-/// - Draggable header + draggable floating trigger button (persists position, size, scale & opacity)
-/// - Auto-detects mod hotkeys from Documents/Mods/*/config.json
-/// - Built-in Mods tab (toggle mods, open config.json editor, open full Mod Manager)
-/// - Style tab (button scale slider, opacity slider, Music.xwb track status & mute toggle)
+/// Native Apple HIG floating hotkey HUD for iOS SMAPI:
+/// - Keys-only in-game overlay (no mod toggling while inside a live world)
+/// - Translucent SystemMaterialDark frosted glass with subtle hairline borders & SF Symbols
+/// - Freely draggable trigger pill & HUD window, plus smooth corner drag-to-resize
+/// - Auto-detects hotkeys from enabled Mods/*/config.json (only real mods with manifest.json)
+/// - Compact collapsible settings strip (button scale, opacity, Music.xwb mute & track info)
 /// </summary>
 internal static class VirtualHotkeyOverlay
 {
@@ -42,7 +42,7 @@ internal static class VirtualHotkeyOverlay
             win.RootViewController = new HotkeyOverlayViewController();
             win.Hidden = false;
             _overlayWindow = win;
-            HostLogger.Log("[HotkeyOverlay] Frosted-glass resizable SMAPI overlay installed.");
+            HostLogger.Log("[HotkeyOverlay] Native iOS hotkey HUD installed.");
         });
     }
 
@@ -105,18 +105,16 @@ internal static class VirtualHotkeyOverlay
 
         try
         {
-            string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
-            if (!Directory.Exists(modsDir)) return result;
-
-            foreach (string cfg in Directory.EnumerateFiles(modsDir, "config.json", SearchOption.AllDirectories))
+            foreach (var mod in ModDirectoryService.ScanMods())
             {
+                if (!mod.IsEnabled || string.IsNullOrEmpty(mod.ConfigPath) || !File.Exists(mod.ConfigPath))
+                    continue;
+
                 try
                 {
-                    string modFolder = Path.GetFileName(Path.GetDirectoryName(cfg)!) ?? "Mod";
-                    if (modFolder.StartsWith('.')) continue; // skip disabled mods
-                    string shortMod = modFolder.Length > 10 ? modFolder[..10] : modFolder;
+                    string shortMod = mod.DisplayName.Length > 11 ? mod.DisplayName[..10] + "…" : mod.DisplayName;
 
-                    using var doc = JsonDocument.Parse(File.ReadAllText(cfg), new JsonDocumentOptions
+                    using var doc = JsonDocument.Parse(File.ReadAllText(mod.ConfigPath), new JsonDocumentOptions
                     {
                         CommentHandling = JsonCommentHandling.Skip,
                         AllowTrailingCommas = true
@@ -167,38 +165,34 @@ internal sealed class PassthroughOverlayWindow : UIWindow
 
 internal sealed class HotkeyOverlayViewController : UIViewController
 {
-    private const string PrefPrefix = "smapi_overlay_v5_";
-    private static readonly UIColor GoldBorder = UIColor.FromRGB(236, 188, 92);
-    private static readonly UIColor EmeraldBg = UIColor.FromRGB(36, 134, 88);
-    private static readonly UIColor SlateKeyBg = UIColor.FromRGBA(52, 74, 114, 225);
+    private const string PrefPrefix = "smapi_overlay_v6_";
 
-    private UIVisualEffectView _togglePill = null!;
+    private UIVisualEffectView _triggerPill = null!;
     private UIView _panelContainer = null!;
     private UIVisualEffectView _panelBlur = null!;
     private UIView _headerBar = null!;
-    private UISegmentedControl _tabControl = null!;
-    private UIButton _pinBtn = null!;
-    private UIView _resizeGrip = null!;
-
-    // Tab 0: Adaptive multi-row hotkey grid
-    private UIScrollView _hotkeysScroll = null!;
-    private readonly List<UIView> _hotkeyButtons = new();
-
-    // Tab 1: Quick Mods list + Open Full Manager
-    private UIScrollView _modsScroll = null!;
-    private UIStackView _modsStack = null!;
-
-    // Tab 2: Style & Music settings
-    private UIScrollView _styleScroll = null!;
-    private UILabel _scaleLabel = null!;
-    private UILabel _alphaLabel = null!;
-    private UILabel _musicLabel = null!;
     private UIButton _muteBtn = null!;
+    private UIButton _settingsBtn = null!;
+    private UIButton _pinBtn = null!;
+    private UIView _settingsDrawer = null!;
+    private NSLayoutConstraint _settingsHeightConstraint = null!;
+    private UIScrollView _hotkeysScroll = null!;
+    private UIView _resizeHandle = null!;
+
+    private UILabel _scaleValueLbl = null!;
+    private UILabel _alphaValueLbl = null!;
+    private UILabel _musicTrackLbl = null!;
+    private UISlider _scaleSlider = null!;
+    private UISlider _alphaSlider = null!;
+
+    private readonly List<UIView> _hotkeyButtons = new();
+    private List<(string KeyTitle, string ModHint, string SButton)> _cachedModHotkeys = new();
 
     private bool _panelVisible;
     private bool _pinned;
+    private bool _settingsOpen;
     private float _buttonScale = 1.0f;
-    private float _panelAlpha = 0.94f;
+    private float _panelAlpha = 0.96f;
     private CGRect _panelFrame;
     private bool _initialLayoutDone;
 
@@ -233,18 +227,17 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         base.ViewDidLoad();
         View!.BackgroundColor = UIColor.Clear;
         LoadPrefs();
-
-        BuildFloatingTrigger();
-        BuildGlassPanel();
+        BuildTriggerButton();
+        BuildFloatingPanel();
     }
 
     private void LoadPrefs()
     {
         var ud = NSUserDefaults.StandardUserDefaults;
         float sc = ud.FloatForKey(PrefPrefix + "scale");
-        if (sc >= 0.7f && sc <= 1.6f) _buttonScale = sc;
+        if (sc >= 0.75f && sc <= 1.50f) _buttonScale = sc;
         float al = ud.FloatForKey(PrefPrefix + "alpha");
-        if (al >= 0.35f && al <= 1.0f) _panelAlpha = al;
+        if (al >= 0.45f && al <= 1.00f) _panelAlpha = al;
     }
 
     private void SavePrefs()
@@ -256,37 +249,42 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         ud.SetDouble((double)_panelFrame.Y, PrefPrefix + "py");
         ud.SetDouble((double)_panelFrame.Width, PrefPrefix + "pw");
         ud.SetDouble((double)_panelFrame.Height, PrefPrefix + "ph");
-        ud.SetDouble((double)_togglePill.Center.X, PrefPrefix + "bx");
-        ud.SetDouble((double)_togglePill.Center.Y, PrefPrefix + "by");
+        ud.SetDouble((double)_triggerPill.Center.X, PrefPrefix + "bx");
+        ud.SetDouble((double)_triggerPill.Center.Y, PrefPrefix + "by");
         ud.Synchronize();
     }
 
-    private void BuildFloatingTrigger()
+    private static UIImage? Symbol(string name, nfloat pointSize, UIImageSymbolWeight weight = UIImageSymbolWeight.Medium)
     {
-        _togglePill = new UIVisualEffectView(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemUltraThinMaterialDark))
-        {
-            Frame = new CGRect(120, 12, 46, 36),
-            ClipsToBounds = true
-        };
-        _togglePill.Layer.CornerRadius = 12;
-        _togglePill.Layer.BorderWidth = 1.2f;
-        _togglePill.Layer.BorderColor = GoldBorder.ColorWithAlpha(0.75f).CGColor;
-
-        var btn = UIButton.FromType(UIButtonType.System);
-        btn.Frame = _togglePill.Bounds;
-        btn.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
-        btn.SetTitle("⌨", UIControlState.Normal);
-        btn.SetTitleColor(GoldBorder, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(18);
-        btn.TouchUpInside += (_, _) => TogglePanel();
-        _togglePill.ContentView.AddSubview(btn);
-
-        var pan = new UIPanGestureRecognizer(HandleTriggerDrag);
-        _togglePill.AddGestureRecognizer(pan);
-        View!.AddSubview(_togglePill);
+        var cfg = UIImageSymbolConfiguration.Create(pointSize, weight);
+        return UIImage.GetSystemImage(name, cfg);
     }
 
-    private void BuildGlassPanel()
+    private void BuildTriggerButton()
+    {
+        _triggerPill = new UIVisualEffectView(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemMaterialDark))
+        {
+            Frame = new CGRect(116, 12, 38, 38),
+            ClipsToBounds = true,
+            Alpha = 0.62f
+        };
+        _triggerPill.Layer.CornerRadius = 11;
+        _triggerPill.Layer.BorderWidth = 0.5f;
+        _triggerPill.Layer.BorderColor = UIColor.FromWhiteAlpha(1f, 0.18f).CGColor;
+
+        var btn = UIButton.FromType(UIButtonType.System);
+        btn.Frame = _triggerPill.Bounds;
+        btn.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
+        btn.TintColor = UIColor.FromWhiteAlpha(1f, 0.92f);
+        btn.SetImage(Symbol("keyboard", 15, UIImageSymbolWeight.Medium), UIControlState.Normal);
+        btn.TouchUpInside += (_, _) => TogglePanel();
+        _triggerPill.ContentView.AddSubview(btn);
+
+        _triggerPill.AddGestureRecognizer(new UIPanGestureRecognizer(HandleTriggerDrag));
+        View!.AddSubview(_triggerPill);
+    }
+
+    private void BuildFloatingPanel()
     {
         _panelContainer = new UIView
         {
@@ -295,61 +293,82 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             BackgroundColor = UIColor.Clear
         };
         _panelContainer.Layer.ShadowColor = UIColor.Black.CGColor;
-        _panelContainer.Layer.ShadowOpacity = 0.55f;
-        _panelContainer.Layer.ShadowRadius = 14;
-        _panelContainer.Layer.ShadowOffset = new CGSize(0, 6);
+        _panelContainer.Layer.ShadowOpacity = 0.38f;
+        _panelContainer.Layer.ShadowRadius = 18;
+        _panelContainer.Layer.ShadowOffset = new CGSize(0, 8);
 
-        _panelBlur = new UIVisualEffectView(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemChromeMaterialDark))
+        _panelBlur = new UIVisualEffectView(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemMaterialDark))
         {
             AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight,
             ClipsToBounds = true
         };
-        _panelBlur.Layer.CornerRadius = 16;
-        _panelBlur.Layer.BorderWidth = 1.2f;
-        _panelBlur.Layer.BorderColor = GoldBorder.ColorWithAlpha(0.65f).CGColor;
+        _panelBlur.Layer.CornerRadius = 18;
+        _panelBlur.Layer.BorderWidth = 0.5f;
+        _panelBlur.Layer.BorderColor = UIColor.FromWhiteAlpha(1f, 0.16f).CGColor;
         _panelContainer.AddSubview(_panelBlur);
 
         var content = _panelBlur.ContentView;
 
-        // Draggable header bar
+        // Clean draggable top bar with centered iOS grabber capsule
         _headerBar = new UIView
         {
-            BackgroundColor = UIColor.FromRGBA(255, 220, 150, 18),
+            BackgroundColor = UIColor.Clear,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
         _headerBar.AddGestureRecognizer(new UIPanGestureRecognizer(HandlePanelDrag));
 
-        _tabControl = new UISegmentedControl(new[] { "Keys", "Mods", "Style" })
+        var grabber = new UIView
         {
-            SelectedSegment = 0,
-            SelectedSegmentTintColor = GoldBorder.ColorWithAlpha(0.92f),
+            BackgroundColor = UIColor.FromWhiteAlpha(1f, 0.28f),
             TranslatesAutoresizingMaskIntoConstraints = false
         };
-        _tabControl.SetTitleTextAttributes(new UIStringAttributes { ForegroundColor = UIColor.FromRGB(20, 22, 28), Font = UIFont.BoldSystemFontOfSize(11.5f) }, UIControlState.Selected);
-        _tabControl.SetTitleTextAttributes(new UIStringAttributes { ForegroundColor = UIColor.FromRGB(220, 230, 245), Font = UIFont.SystemFontOfSize(11.5f) }, UIControlState.Normal);
-        _tabControl.ValueChanged += (_, _) => SwitchTab();
+        grabber.Layer.CornerRadius = 2;
 
-        var customBtn = MakeHeaderActionBtn("+Key", UIColor.FromRGBA(70, 112, 180, 210));
-        customBtn.TouchUpInside += (_, _) => PromptCustomKey();
+        var sep = new UIView
+        {
+            BackgroundColor = UIColor.FromWhiteAlpha(1f, 0.10f),
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
 
-        _pinBtn = MakeHeaderActionBtn("Pin", UIColor.FromRGBA(80, 90, 110, 190));
+        _muteBtn = MakeIconButton(XactMusicStreaming.IsMuted ? "speaker.slash" : "speaker.wave.2");
+        _muteBtn.TouchUpInside += (_, _) =>
+        {
+            XactMusicStreaming.ToggleMute();
+            UpdateMuteIcon();
+        };
+
+        _settingsBtn = MakeIconButton("slider.horizontal.3");
+        _settingsBtn.TouchUpInside += (_, _) => ToggleSettingsDrawer();
+
+        var customKeyBtn = MakeIconButton("plus");
+        customKeyBtn.TouchUpInside += (_, _) => PromptCustomKey();
+
+        _pinBtn = MakeIconButton("pin");
         _pinBtn.TouchUpInside += (_, _) =>
         {
             _pinned = !_pinned;
-            _pinBtn.BackgroundColor = _pinned ? EmeraldBg : UIColor.FromRGBA(80, 90, 110, 190);
-            _pinBtn.SetTitle(_pinned ? "📌" : "Pin", UIControlState.Normal);
+            _pinBtn.SetImage(Symbol(_pinned ? "pin.fill" : "pin", 13.5f), UIControlState.Normal);
+            _pinBtn.TintColor = _pinned ? UIColor.SystemBlue : UIColor.FromWhiteAlpha(1f, 0.78f);
+            _pinBtn.BackgroundColor = _pinned ? UIColor.SystemBlue.ColorWithAlpha(0.18f) : UIColor.Clear;
         };
 
-        var closeBtn = MakeHeaderActionBtn("✕", UIColor.FromRGBA(175, 58, 66, 210));
+        var closeBtn = MakeIconButton("xmark");
         closeBtn.TouchUpInside += (_, _) => HidePanel();
 
-        _headerBar.AddSubview(_tabControl);
-        _headerBar.AddSubview(customBtn);
+        _headerBar.AddSubview(grabber);
+        _headerBar.AddSubview(_muteBtn);
+        _headerBar.AddSubview(_settingsBtn);
+        _headerBar.AddSubview(customKeyBtn);
         _headerBar.AddSubview(_pinBtn);
         _headerBar.AddSubview(closeBtn);
+        _headerBar.AddSubview(sep);
         content.AddSubview(_headerBar);
 
-        // Tab 0: Multi-row adaptive hotkeys scroll
+        // Collapsible inline settings drawer (hidden by default)
+        _settingsDrawer = BuildSettingsDrawer();
+        content.AddSubview(_settingsDrawer);
+
+        // Adaptive multi-row keycap scroll view
         _hotkeysScroll = new UIScrollView
         {
             ShowsVerticalScrollIndicator = true,
@@ -358,52 +377,23 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         };
         content.AddSubview(_hotkeysScroll);
 
-        // Tab 1: Quick Mods tab
-        _modsScroll = new UIScrollView
+        // Subtle bottom-right resize handle
+        _resizeHandle = new UIView
         {
-            Hidden = true,
-            AlwaysBounceVertical = true,
+            BackgroundColor = UIColor.Clear,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
-        _modsStack = new UIStackView
+        var resizeIcon = new UIImageView(Symbol("arrow.up.left.and.arrow.down.right", 10.5f, UIImageSymbolWeight.Semibold))
         {
-            Axis = UILayoutConstraintAxis.Vertical,
-            Spacing = 6,
-            Alignment = UIStackViewAlignment.Fill,
+            TintColor = UIColor.FromWhiteAlpha(1f, 0.38f),
+            ContentMode = UIViewContentMode.Center,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
-        _modsScroll.AddSubview(_modsStack);
-        content.AddSubview(_modsScroll);
+        _resizeHandle.AddSubview(resizeIcon);
+        _resizeHandle.AddGestureRecognizer(new UIPanGestureRecognizer(HandleResizeDrag));
+        content.AddSubview(_resizeHandle);
 
-        // Tab 2: Style & Music tab
-        _styleScroll = new UIScrollView
-        {
-            Hidden = true,
-            AlwaysBounceVertical = true,
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-        BuildStyleTab();
-        content.AddSubview(_styleScroll);
-
-        // Bottom-right resize grip handle (drag to resize width & height smoothly!)
-        _resizeGrip = new UIView
-        {
-            BackgroundColor = GoldBorder.ColorWithAlpha(0.28f),
-            TranslatesAutoresizingMaskIntoConstraints = false
-        };
-        _resizeGrip.Layer.CornerRadius = 8;
-        var gripLbl = new UILabel
-        {
-            Text = "⤡",
-            TextColor = GoldBorder,
-            Font = UIFont.BoldSystemFontOfSize(14),
-            TextAlignment = UITextAlignment.Center,
-            AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight,
-            Frame = new CGRect(0, 0, 28, 28)
-        };
-        _resizeGrip.AddSubview(gripLbl);
-        _resizeGrip.AddGestureRecognizer(new UIPanGestureRecognizer(HandleResizeDrag));
-        content.AddSubview(_resizeGrip);
+        _settingsHeightConstraint = _settingsDrawer.HeightAnchor.ConstraintEqualTo(0);
 
         NSLayoutConstraint.ActivateConstraints(new[]
         {
@@ -412,135 +402,235 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             _headerBar.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor),
             _headerBar.HeightAnchor.ConstraintEqualTo(40),
 
-            _tabControl.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor),
-            _tabControl.LeadingAnchor.ConstraintEqualTo(_headerBar.LeadingAnchor, 8),
-            _tabControl.WidthAnchor.ConstraintEqualTo(162),
-            _tabControl.HeightAnchor.ConstraintEqualTo(26),
+            grabber.TopAnchor.ConstraintEqualTo(_headerBar.TopAnchor, 6),
+            grabber.CenterXAnchor.ConstraintEqualTo(_headerBar.CenterXAnchor),
+            grabber.WidthAnchor.ConstraintEqualTo(36),
+            grabber.HeightAnchor.ConstraintEqualTo(4),
 
-            closeBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor),
+            _muteBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor, 2),
+            _muteBtn.LeadingAnchor.ConstraintEqualTo(_headerBar.LeadingAnchor, 8),
+            _muteBtn.WidthAnchor.ConstraintEqualTo(30),
+            _muteBtn.HeightAnchor.ConstraintEqualTo(28),
+
+            _settingsBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor, 2),
+            _settingsBtn.LeadingAnchor.ConstraintEqualTo(_muteBtn.TrailingAnchor, 4),
+            _settingsBtn.WidthAnchor.ConstraintEqualTo(30),
+            _settingsBtn.HeightAnchor.ConstraintEqualTo(28),
+
+            closeBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor, 2),
             closeBtn.TrailingAnchor.ConstraintEqualTo(_headerBar.TrailingAnchor, -8),
-            closeBtn.HeightAnchor.ConstraintEqualTo(26),
-            closeBtn.WidthAnchor.ConstraintEqualTo(28),
+            closeBtn.WidthAnchor.ConstraintEqualTo(30),
+            closeBtn.HeightAnchor.ConstraintEqualTo(28),
 
-            _pinBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor),
-            _pinBtn.TrailingAnchor.ConstraintEqualTo(closeBtn.LeadingAnchor, -5),
-            _pinBtn.HeightAnchor.ConstraintEqualTo(26),
-            _pinBtn.WidthAnchor.ConstraintEqualTo(34),
+            _pinBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor, 2),
+            _pinBtn.TrailingAnchor.ConstraintEqualTo(closeBtn.LeadingAnchor, -4),
+            _pinBtn.WidthAnchor.ConstraintEqualTo(30),
+            _pinBtn.HeightAnchor.ConstraintEqualTo(28),
 
-            customBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor),
-            customBtn.TrailingAnchor.ConstraintEqualTo(_pinBtn.LeadingAnchor, -5),
-            customBtn.HeightAnchor.ConstraintEqualTo(26),
-            customBtn.WidthAnchor.ConstraintEqualTo(42),
+            customKeyBtn.CenterYAnchor.ConstraintEqualTo(_headerBar.CenterYAnchor, 2),
+            customKeyBtn.TrailingAnchor.ConstraintEqualTo(_pinBtn.LeadingAnchor, -4),
+            customKeyBtn.WidthAnchor.ConstraintEqualTo(30),
+            customKeyBtn.HeightAnchor.ConstraintEqualTo(28),
 
-            _hotkeysScroll.TopAnchor.ConstraintEqualTo(_headerBar.BottomAnchor, 6),
-            _hotkeysScroll.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor, 8),
-            _hotkeysScroll.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -8),
-            _hotkeysScroll.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -26),
+            sep.LeadingAnchor.ConstraintEqualTo(_headerBar.LeadingAnchor),
+            sep.TrailingAnchor.ConstraintEqualTo(_headerBar.TrailingAnchor),
+            sep.BottomAnchor.ConstraintEqualTo(_headerBar.BottomAnchor),
+            sep.HeightAnchor.ConstraintEqualTo(0.5f),
 
-            _modsScroll.TopAnchor.ConstraintEqualTo(_headerBar.BottomAnchor, 6),
-            _modsScroll.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor, 8),
-            _modsScroll.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -8),
-            _modsScroll.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -26),
+            _settingsDrawer.TopAnchor.ConstraintEqualTo(_headerBar.BottomAnchor),
+            _settingsDrawer.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor, 10),
+            _settingsDrawer.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -10),
+            _settingsHeightConstraint,
 
-            _modsStack.TopAnchor.ConstraintEqualTo(_modsScroll.ContentLayoutGuide.TopAnchor),
-            _modsStack.BottomAnchor.ConstraintEqualTo(_modsScroll.ContentLayoutGuide.BottomAnchor),
-            _modsStack.LeadingAnchor.ConstraintEqualTo(_modsScroll.ContentLayoutGuide.LeadingAnchor),
-            _modsStack.TrailingAnchor.ConstraintEqualTo(_modsScroll.ContentLayoutGuide.TrailingAnchor),
-            _modsStack.WidthAnchor.ConstraintEqualTo(_modsScroll.FrameLayoutGuide.WidthAnchor),
+            _hotkeysScroll.TopAnchor.ConstraintEqualTo(_settingsDrawer.BottomAnchor, 8),
+            _hotkeysScroll.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor, 10),
+            _hotkeysScroll.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -10),
+            _hotkeysScroll.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -18),
 
-            _styleScroll.TopAnchor.ConstraintEqualTo(_headerBar.BottomAnchor, 6),
-            _styleScroll.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor, 10),
-            _styleScroll.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -10),
-            _styleScroll.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -26),
+            _resizeHandle.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -2),
+            _resizeHandle.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -2),
+            _resizeHandle.WidthAnchor.ConstraintEqualTo(26),
+            _resizeHandle.HeightAnchor.ConstraintEqualTo(26),
 
-            _resizeGrip.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -4),
-            _resizeGrip.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -4),
-            _resizeGrip.WidthAnchor.ConstraintEqualTo(28),
-            _resizeGrip.HeightAnchor.ConstraintEqualTo(28)
+            resizeIcon.CenterXAnchor.ConstraintEqualTo(_resizeHandle.CenterXAnchor),
+            resizeIcon.CenterYAnchor.ConstraintEqualTo(_resizeHandle.CenterYAnchor)
         });
 
         View!.AddSubview(_panelContainer);
     }
 
-    private void BuildStyleTab()
+    private UIView BuildSettingsDrawer()
     {
+        var container = new UIView
+        {
+            ClipsToBounds = true,
+            Alpha = 0f,
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+
+        var card = new UIView
+        {
+            BackgroundColor = UIColor.FromWhiteAlpha(1f, 0.06f),
+            Layer = { CornerRadius = 10 },
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+        container.AddSubview(card);
+
         var stack = new UIStackView
         {
             Axis = UILayoutConstraintAxis.Vertical,
-            Spacing = 10,
+            Spacing = 6,
             Alignment = UIStackViewAlignment.Fill,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
-        _styleScroll.AddSubview(stack);
+        card.AddSubview(stack);
 
-        NSLayoutConstraint.ActivateConstraints(new[]
+        // Row 1: Button scale
+        var scaleRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
+        var scaleTitle = new UILabel { Text = "Кнопки", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
+        scaleTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
+        _scaleSlider = new UISlider { MinValue = 0.75f, MaxValue = 1.50f, Value = _buttonScale };
+        _scaleValueLbl = new UILabel
         {
-            stack.TopAnchor.ConstraintEqualTo(_styleScroll.ContentLayoutGuide.TopAnchor),
-            stack.BottomAnchor.ConstraintEqualTo(_styleScroll.ContentLayoutGuide.BottomAnchor),
-            stack.LeadingAnchor.ConstraintEqualTo(_styleScroll.ContentLayoutGuide.LeadingAnchor),
-            stack.TrailingAnchor.ConstraintEqualTo(_styleScroll.ContentLayoutGuide.TrailingAnchor),
-            stack.WidthAnchor.ConstraintEqualTo(_styleScroll.FrameLayoutGuide.WidthAnchor)
-        });
-
-        _scaleLabel = new UILabel { Text = $"Button Size: {(int)(_buttonScale * 100)}%", TextColor = UIColor.White, Font = UIFont.BoldSystemFontOfSize(12.5f) };
-        var scaleSlider = new UISlider { MinValue = 0.75f, MaxValue = 1.50f, Value = _buttonScale, MinimumTrackTintColor = GoldBorder };
-        scaleSlider.ValueChanged += (_, _) =>
+            Text = $"{(int)(_buttonScale * 100)}%",
+            TextColor = UIColor.FromWhiteAlpha(1f, 0.85f),
+            Font = UIFont.MonospacedDigitSystemFontOfSize(12, UIFontWeight.Medium),
+            TextAlignment = UITextAlignment.Right
+        };
+        _scaleValueLbl.WidthAnchor.ConstraintEqualTo(38).Active = true;
+        _scaleSlider.ValueChanged += (_, _) =>
         {
-            _buttonScale = scaleSlider.Value;
-            _scaleLabel.Text = $"Button Size: {(int)(_buttonScale * 100)}%";
-            LayoutHotkeyGrid();
+            _buttonScale = _scaleSlider.Value;
+            _scaleValueLbl.Text = $"{(int)(_buttonScale * 100)}%";
+            RebuildHotkeyButtons(rescanDisk: false);
             SavePrefs();
         };
+        scaleRow.AddArrangedSubview(scaleTitle);
+        scaleRow.AddArrangedSubview(_scaleSlider);
+        scaleRow.AddArrangedSubview(_scaleValueLbl);
 
-        _alphaLabel = new UILabel { Text = $"Opacity: {(int)(_panelAlpha * 100)}%", TextColor = UIColor.White, Font = UIFont.BoldSystemFontOfSize(12.5f) };
-        var alphaSlider = new UISlider { MinValue = 0.40f, MaxValue = 1.00f, Value = _panelAlpha, MinimumTrackTintColor = GoldBorder };
-        alphaSlider.ValueChanged += (_, _) =>
+        // Row 2: Opacity
+        var alphaRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
+        var alphaTitle = new UILabel { Text = "Видимость", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
+        alphaTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
+        _alphaSlider = new UISlider { MinValue = 0.45f, MaxValue = 1.00f, Value = _panelAlpha };
+        _alphaValueLbl = new UILabel
         {
-            _panelAlpha = alphaSlider.Value;
+            Text = $"{(int)(_panelAlpha * 100)}%",
+            TextColor = UIColor.FromWhiteAlpha(1f, 0.85f),
+            Font = UIFont.MonospacedDigitSystemFontOfSize(12, UIFontWeight.Medium),
+            TextAlignment = UITextAlignment.Right
+        };
+        _alphaValueLbl.WidthAnchor.ConstraintEqualTo(38).Active = true;
+        _alphaSlider.ValueChanged += (_, _) =>
+        {
+            _panelAlpha = _alphaSlider.Value;
             _panelContainer.Alpha = _panelAlpha;
-            _alphaLabel.Text = $"Opacity: {(int)(_panelAlpha * 100)}%";
+            _alphaValueLbl.Text = $"{(int)(_panelAlpha * 100)}%";
             SavePrefs();
         };
+        alphaRow.AddArrangedSubview(alphaTitle);
+        alphaRow.AddArrangedSubview(_alphaSlider);
+        alphaRow.AddArrangedSubview(_alphaValueLbl);
 
-        var musicRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
-        _musicLabel = new UILabel { Text = $"Music: {XactMusicStreaming.CurrentTrackInfo}", TextColor = UIColor.FromRGB(190, 220, 255), Font = UIFont.SystemFontOfSize(12), Lines = 1 };
-        _muteBtn = MakeHeaderActionBtn(XactMusicStreaming.IsMuted ? "Unmute" : "Mute", UIColor.FromRGB(70, 96, 148));
-        _muteBtn.WidthAnchor.ConstraintEqualTo(68).Active = true;
-        _muteBtn.HeightAnchor.ConstraintEqualTo(28).Active = true;
-        _muteBtn.TouchUpInside += (_, _) =>
+        // Row 3: Music status + Reset
+        var footerRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 6, Alignment = UIStackViewAlignment.Center };
+        var noteIcon = new UIImageView(Symbol("music.note", 11, UIImageSymbolWeight.Regular))
         {
-            XactMusicStreaming.ToggleMute();
-            _muteBtn.SetTitle(XactMusicStreaming.IsMuted ? "Unmute" : "Mute", UIControlState.Normal);
+            TintColor = UIColor.FromWhiteAlpha(1f, 0.55f),
+            ContentMode = UIViewContentMode.ScaleAspectFit
         };
-        musicRow.AddArrangedSubview(_musicLabel);
-        musicRow.AddArrangedSubview(_muteBtn);
+        noteIcon.WidthAnchor.ConstraintEqualTo(14).Active = true;
+        noteIcon.HeightAnchor.ConstraintEqualTo(14).Active = true;
+
+        _musicTrackLbl = new UILabel
+        {
+            Text = XactMusicStreaming.CurrentTrackInfo,
+            TextColor = UIColor.FromWhiteAlpha(1f, 0.62f),
+            Font = UIFont.SystemFontOfSize(11.5f),
+            LineBreakMode = UILineBreakMode.TailTruncation
+        };
 
         var resetBtn = UIButton.FromType(UIButtonType.System);
-        resetBtn.SetTitle("Reset Panel Size & Position", UIControlState.Normal);
-        resetBtn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        resetBtn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(12.5f);
-        resetBtn.BackgroundColor = UIColor.FromRGBA(130, 82, 54, 210);
-        resetBtn.Layer.CornerRadius = 8;
-        resetBtn.HeightAnchor.ConstraintEqualTo(34).Active = true;
+        resetBtn.SetTitle("Сбросить", UIControlState.Normal);
+        resetBtn.TitleLabel!.Font = UIFont.SystemFontOfSize(12, UIFontWeight.Medium);
+        resetBtn.SetContentHuggingPriority(1000, UILayoutConstraintAxis.Horizontal);
         resetBtn.TouchUpInside += (_, _) =>
         {
             _buttonScale = 1.0f;
-            _panelAlpha = 0.94f;
-            scaleSlider.Value = _buttonScale;
-            alphaSlider.Value = _panelAlpha;
-            _scaleLabel.Text = "Button Size: 100%";
-            _alphaLabel.Text = "Opacity: 94%";
+            _panelAlpha = 0.96f;
+            _scaleSlider.Value = _buttonScale;
+            _alphaSlider.Value = _panelAlpha;
+            _scaleValueLbl.Text = "100%";
+            _alphaValueLbl.Text = "96%";
             _panelContainer.Alpha = _panelAlpha;
             ResetDefaultFrame();
+            RebuildHotkeyButtons(rescanDisk: false);
             SavePrefs();
         };
 
-        stack.AddArrangedSubview(_scaleLabel);
-        stack.AddArrangedSubview(scaleSlider);
-        stack.AddArrangedSubview(_alphaLabel);
-        stack.AddArrangedSubview(alphaSlider);
-        stack.AddArrangedSubview(musicRow);
-        stack.AddArrangedSubview(resetBtn);
+        footerRow.AddArrangedSubview(noteIcon);
+        footerRow.AddArrangedSubview(_musicTrackLbl);
+        footerRow.AddArrangedSubview(resetBtn);
+
+        stack.AddArrangedSubview(scaleRow);
+        stack.AddArrangedSubview(alphaRow);
+        stack.AddArrangedSubview(footerRow);
+
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            card.TopAnchor.ConstraintEqualTo(container.TopAnchor, 8),
+            card.LeadingAnchor.ConstraintEqualTo(container.LeadingAnchor),
+            card.TrailingAnchor.ConstraintEqualTo(container.TrailingAnchor),
+            card.BottomAnchor.ConstraintEqualTo(container.BottomAnchor),
+
+            stack.TopAnchor.ConstraintEqualTo(card.TopAnchor, 8),
+            stack.BottomAnchor.ConstraintEqualTo(card.BottomAnchor, -8),
+            stack.LeadingAnchor.ConstraintEqualTo(card.LeadingAnchor, 10),
+            stack.TrailingAnchor.ConstraintEqualTo(card.TrailingAnchor, -10)
+        });
+
+        return container;
+    }
+
+    private static UIButton MakeIconButton(string symbolName)
+    {
+        var btn = UIButton.FromType(UIButtonType.System);
+        btn.SetImage(Symbol(symbolName, 13.5f, UIImageSymbolWeight.Medium), UIControlState.Normal);
+        btn.TintColor = UIColor.FromWhiteAlpha(1f, 0.78f);
+        btn.Layer.CornerRadius = 7;
+        btn.TranslatesAutoresizingMaskIntoConstraints = false;
+        return btn;
+    }
+
+    private void UpdateMuteIcon()
+    {
+        bool muted = XactMusicStreaming.IsMuted;
+        _muteBtn.SetImage(Symbol(muted ? "speaker.slash.fill" : "speaker.wave.2", 13.5f), UIControlState.Normal);
+        _muteBtn.TintColor = muted ? UIColor.SystemRed : UIColor.FromWhiteAlpha(1f, 0.78f);
+    }
+
+    private void ToggleSettingsDrawer()
+    {
+        _settingsOpen = !_settingsOpen;
+        _musicTrackLbl.Text = XactMusicStreaming.CurrentTrackInfo;
+        _settingsBtn.TintColor = _settingsOpen ? UIColor.SystemBlue : UIColor.FromWhiteAlpha(1f, 0.78f);
+        _settingsBtn.BackgroundColor = _settingsOpen ? UIColor.SystemBlue.ColorWithAlpha(0.18f) : UIColor.Clear;
+
+        // If panel is too short to comfortably show settings + keys, expand height gently
+        if (_settingsOpen && _panelFrame.Height < 220)
+        {
+            double maxH = Math.Max(220, (double)View!.Bounds.Height - (double)_panelFrame.Y - 12);
+            _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, _panelFrame.Width, Math.Min(230, maxH));
+            ApplyPanelFrame();
+        }
+
+        _settingsHeightConstraint.Constant = _settingsOpen ? 104 : 0;
+        UIView.Animate(0.20, () =>
+        {
+            _settingsDrawer.Alpha = _settingsOpen ? 1f : 0f;
+            _panelBlur.ContentView.LayoutIfNeeded();
+        });
     }
 
     public override void ViewDidLayoutSubviews()
@@ -552,11 +642,15 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             var ud = NSUserDefaults.StandardUserDefaults;
             double pw = ud.DoubleForKey(PrefPrefix + "pw");
             double ph = ud.DoubleForKey(PrefPrefix + "ph");
-            if (pw >= 260 && ph >= 140)
+            if (pw >= 230 && ph >= 115)
             {
-                double px = Math.Clamp(ud.DoubleForKey(PrefPrefix + "px"), 8, Math.Max(8, (double)View.Bounds.Width - pw - 8));
-                double py = Math.Clamp(ud.DoubleForKey(PrefPrefix + "py"), 8, Math.Max(8, (double)View.Bounds.Height - ph - 8));
-                _panelFrame = new CGRect(px, py, Math.Min(pw, (double)View.Bounds.Width - 16), Math.Min(ph, (double)View.Bounds.Height - 16));
+                double maxW = (double)View.Bounds.Width - 16;
+                double maxH = (double)View.Bounds.Height - 16;
+                double w = Math.Min(pw, maxW);
+                double h = Math.Min(ph, maxH);
+                double px = Math.Clamp(ud.DoubleForKey(PrefPrefix + "px"), 8, Math.Max(8, (double)View.Bounds.Width - w - 8));
+                double py = Math.Clamp(ud.DoubleForKey(PrefPrefix + "py"), 8, Math.Max(8, (double)View.Bounds.Height - h - 8));
+                _panelFrame = new CGRect(px, py, w, h);
             }
             else
             {
@@ -567,9 +661,9 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             double by = ud.DoubleForKey(PrefPrefix + "by");
             if (bx > 20 && by > 16)
             {
-                _togglePill.Center = new CGPoint(
-                    Math.Clamp(bx, 26, (double)View.Bounds.Width - 26),
-                    Math.Clamp(by, 22, (double)View.Bounds.Height - 22));
+                _triggerPill.Center = new CGPoint(
+                    Math.Clamp(bx, 24, (double)View.Bounds.Width - 24),
+                    Math.Clamp(by, 24, (double)View.Bounds.Height - 24));
             }
 
             ApplyPanelFrame();
@@ -579,11 +673,11 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
     private void ResetDefaultFrame()
     {
-        double w = Math.Min((double)View!.Bounds.Width - 120, 460);
-        if (w < 300) w = Math.Max(280, (double)View.Bounds.Width - 24);
-        double h = Math.Min((double)View.Bounds.Height - 90, 210);
-        if (h < 150) h = 150;
-        _panelFrame = new CGRect(((double)View.Bounds.Width - w) / 2.0, 52, w, h);
+        double w = Math.Min((double)View!.Bounds.Width - 120, 420);
+        if (w < 260) w = Math.Max(230, (double)View.Bounds.Width - 24);
+        double h = Math.Min((double)View.Bounds.Height - 90, 176);
+        if (h < 130) h = 130;
+        _panelFrame = new CGRect(((double)View.Bounds.Width - w) / 2.0, 54, w, h);
         ApplyPanelFrame();
     }
 
@@ -594,24 +688,26 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         LayoutHotkeyGrid();
     }
 
-    private void RebuildHotkeyButtons()
+    private void RebuildHotkeyButtons(bool rescanDisk = true)
     {
         foreach (var v in _hotkeyButtons) v.RemoveFromSuperview();
         _hotkeyButtons.Clear();
 
-        var detected = VirtualHotkeyOverlay.DetectInstalledModHotkeys();
+        if (rescanDisk)
+            _cachedModHotkeys = VirtualHotkeyOverlay.DetectInstalledModHotkeys();
+
         var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (keyTitle, modHint, sBtn) in detected)
+        foreach (var (keyTitle, modHint, sBtn) in _cachedModHotkeys)
         {
             if (added.Add(sBtn))
-                _hotkeyButtons.Add(CreateKeyTile(keyTitle, modHint, sBtn, EmeraldBg, isModKey: true));
+                _hotkeyButtons.Add(CreateKeycap(keyTitle, modHint, sBtn, isModKey: true));
         }
 
         foreach (var (label, key) in DefaultHotkeys)
         {
             if (added.Add(key))
-                _hotkeyButtons.Add(CreateKeyTile(label, null, key, SlateKeyBg, isModKey: false));
+                _hotkeyButtons.Add(CreateKeycap(label, null, key, isModKey: false));
         }
 
         foreach (var v in _hotkeyButtons)
@@ -622,38 +718,40 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
     private void LayoutHotkeyGrid()
     {
-        double availW = Math.Max(180, (double)_panelFrame.Width - 16);
+        double availW = Math.Max(160, (double)_panelFrame.Width - 20);
         double gap = 6 * _buttonScale;
-        double baseTileH = 44 * _buttonScale;
+        double tileH = 42 * _buttonScale;
         double x = 0;
         double y = 0;
 
         foreach (var tile in _hotkeyButtons)
         {
             bool isWide = tile.Tag == 1;
-            double tileW = (isWide ? 96 : 56) * _buttonScale;
+            double tileW = (isWide ? 92 : 52) * _buttonScale;
             if (x > 0 && x + tileW > availW)
             {
                 x = 0;
-                y += baseTileH + gap;
+                y += tileH + gap;
             }
-            tile.Frame = new CGRect(x, y, Math.Min(tileW, availW), baseTileH);
+            tile.Frame = new CGRect(x, y, Math.Min(tileW, availW), tileH);
             x += tileW + gap;
         }
 
-        _hotkeysScroll.ContentSize = new CGSize(availW, y + baseTileH + 8);
+        _hotkeysScroll.ContentSize = new CGSize(availW, y + tileH + 8);
     }
 
-    private UIView CreateKeyTile(string mainText, string? subText, string sButtonName, UIColor bg, bool isModKey)
+    private UIView CreateKeycap(string mainText, string? subText, string sButtonName, bool isModKey)
     {
         var btn = UIButton.FromType(UIButtonType.Custom);
         btn.Tag = isModKey ? 1 : 0;
-        btn.BackgroundColor = bg;
-        btn.Layer.CornerRadius = 10;
-        btn.Layer.BorderWidth = 1f;
+        btn.BackgroundColor = isModKey
+            ? UIColor.SystemBlue.ColorWithAlpha(0.28f)
+            : UIColor.FromWhiteAlpha(1f, 0.12f);
+        btn.Layer.CornerRadius = 9;
+        btn.Layer.BorderWidth = 0.5f;
         btn.Layer.BorderColor = isModKey
-            ? UIColor.FromRGBA(130, 240, 180, 140).CGColor
-            : UIColor.FromRGBA(160, 195, 245, 70).CGColor;
+            ? UIColor.SystemBlue.ColorWithAlpha(0.55f).CGColor
+            : UIColor.FromWhiteAlpha(1f, 0.15f).CGColor;
 
         if (!string.IsNullOrEmpty(subText))
         {
@@ -661,12 +759,12 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             titleStr.AddAttributes(new UIStringAttributes
             {
                 ForegroundColor = UIColor.White,
-                Font = UIFont.BoldSystemFontOfSize((nfloat)(14 * _buttonScale))
+                Font = UIFont.SystemFontOfSize((nfloat)(13.5 * _buttonScale), UIFontWeight.Semibold)
             }, new NSRange(0, mainText.Length));
             titleStr.AddAttributes(new UIStringAttributes
             {
-                ForegroundColor = UIColor.FromRGB(210, 250, 225),
-                Font = UIFont.SystemFontOfSize((nfloat)(9.5 * _buttonScale))
+                ForegroundColor = UIColor.FromWhiteAlpha(1f, 0.72f),
+                Font = UIFont.SystemFontOfSize((nfloat)(9.5 * _buttonScale), UIFontWeight.Regular)
             }, new NSRange(mainText.Length + 1, subText.Length));
             btn.TitleLabel!.Lines = 2;
             btn.TitleLabel.TextAlignment = UITextAlignment.Center;
@@ -675,16 +773,25 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         else
         {
             btn.SetTitle(mainText, UIControlState.Normal);
-            btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-            btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize((nfloat)(13.5 * _buttonScale));
+            btn.SetTitleColor(UIColor.FromWhiteAlpha(1f, 0.94f), UIControlState.Normal);
+            btn.TitleLabel!.Font = UIFont.SystemFontOfSize((nfloat)(13 * _buttonScale), UIFontWeight.Medium);
         }
 
-        btn.TouchDown += (_, _) => btn.Alpha = 0.65f;
-        btn.TouchUpOutside += (_, _) => btn.Alpha = 1.0f;
-        btn.TouchCancel += (_, _) => btn.Alpha = 1.0f;
-        btn.TouchUpInside += (_, _) =>
+        btn.TouchDown += (_, _) =>
+        {
+            btn.Alpha = 0.55f;
+            btn.Transform = CGAffineTransform.MakeScale(0.95f, 0.95f);
+        };
+        void ResetVisual()
         {
             btn.Alpha = 1.0f;
+            btn.Transform = CGAffineTransform.MakeIdentity();
+        }
+        btn.TouchUpOutside += (_, _) => ResetVisual();
+        btn.TouchCancel += (_, _) => ResetVisual();
+        btn.TouchUpInside += (_, _) =>
+        {
+            ResetVisual();
             try
             {
                 using var h = new UIImpactFeedbackGenerator(UIImpactFeedbackStyle.Light);
@@ -699,152 +806,86 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         return btn;
     }
 
-    private void RebuildQuickModsTab()
-    {
-        foreach (var v in _modsStack.ArrangedSubviews)
-        {
-            _modsStack.RemoveArrangedSubview(v);
-            v.RemoveFromSuperview();
-        }
-
-        var openFullBtn = UIButton.FromType(UIButtonType.System);
-        openFullBtn.SetTitle("Open Full Mod Manager & Import .zip…", UIControlState.Normal);
-        openFullBtn.SetTitleColor(UIColor.FromRGB(20, 22, 28), UIControlState.Normal);
-        openFullBtn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(12.5f);
-        openFullBtn.BackgroundColor = GoldBorder;
-        openFullBtn.Layer.CornerRadius = 9;
-        openFullBtn.HeightAnchor.ConstraintEqualTo(34).Active = true;
-        openFullBtn.TouchUpInside += (_, _) =>
-        {
-            var mgr = new ModManagerViewController(inGame: true, onChanged: () =>
-            {
-                RebuildHotkeyButtons();
-                RebuildQuickModsTab();
-            });
-            PresentViewController(mgr, true, null);
-        };
-        _modsStack.AddArrangedSubview(openFullBtn);
-
-        var mods = ModDirectoryService.ScanMods();
-        foreach (var mod in mods)
-        {
-            var row = new UIView
-            {
-                BackgroundColor = UIColor.FromRGBA(28, 38, 56, 220),
-                Layer = { CornerRadius = 9 },
-                TranslatesAutoresizingMaskIntoConstraints = false
-            };
-            row.HeightAnchor.ConstraintEqualTo(42).Active = true;
-
-            var lbl = new UILabel
-            {
-                Text = $"{mod.DisplayName}{(string.IsNullOrEmpty(mod.Version) ? "" : $" v{mod.Version}")}",
-                TextColor = mod.IsEnabled ? UIColor.White : UIColor.FromRGB(140, 150, 165),
-                Font = UIFont.SystemFontOfSize(12.5f),
-                TranslatesAutoresizingMaskIntoConstraints = false
-            };
-
-            var sw = new UISwitch
-            {
-                On = mod.IsEnabled,
-                OnTintColor = EmeraldBg,
-                Transform = CGAffineTransform.MakeScale(0.75f, 0.75f),
-                TranslatesAutoresizingMaskIntoConstraints = false
-            };
-            sw.ValueChanged += (_, _) =>
-            {
-                if (ModDirectoryService.ToggleMod(mod, sw.On))
-                {
-                    RebuildQuickModsTab();
-                    RebuildHotkeyButtons();
-                }
-            };
-
-            var cfgBtn = MakeHeaderActionBtn("Cfg", mod.ConfigPath != null ? GoldBorder : UIColor.FromRGB(70, 78, 92));
-            cfgBtn.SetTitleColor(UIColor.FromRGB(20, 22, 28), UIControlState.Normal);
-            cfgBtn.Enabled = mod.ConfigPath != null;
-            cfgBtn.Alpha = mod.ConfigPath != null ? 1.0f : 0.35f;
-            cfgBtn.TouchUpInside += (_, _) =>
-            {
-                if (mod.ConfigPath != null)
-                {
-                    PresentViewController(new ModConfigEditorViewController(mod.DisplayName, mod.ConfigPath, () => RebuildHotkeyButtons()), true, null);
-                }
-            };
-
-            row.AddSubview(lbl);
-            row.AddSubview(cfgBtn);
-            row.AddSubview(sw);
-
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                sw.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                sw.TrailingAnchor.ConstraintEqualTo(row.TrailingAnchor, -6),
-
-                cfgBtn.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                cfgBtn.TrailingAnchor.ConstraintEqualTo(sw.LeadingAnchor, -4),
-                cfgBtn.WidthAnchor.ConstraintEqualTo(38),
-                cfgBtn.HeightAnchor.ConstraintEqualTo(24),
-
-                lbl.CenterYAnchor.ConstraintEqualTo(row.CenterYAnchor),
-                lbl.LeadingAnchor.ConstraintEqualTo(row.LeadingAnchor, 10),
-                lbl.TrailingAnchor.ConstraintEqualTo(cfgBtn.LeadingAnchor, -6)
-            });
-
-            _modsStack.AddArrangedSubview(row);
-        }
-    }
-
-    private void SwitchTab()
-    {
-        nint idx = _tabControl.SelectedSegment;
-        _hotkeysScroll.Hidden = idx != 0;
-        _modsScroll.Hidden = idx != 1;
-        _styleScroll.Hidden = idx != 2;
-
-        if (idx == 0) RebuildHotkeyButtons();
-        else if (idx == 1) RebuildQuickModsTab();
-        else if (idx == 2)
-        {
-            _musicLabel.Text = $"Music: {XactMusicStreaming.CurrentTrackInfo}";
-            _muteBtn.SetTitle(XactMusicStreaming.IsMuted ? "Unmute" : "Mute", UIControlState.Normal);
-        }
-    }
-
-    private static UIButton MakeHeaderActionBtn(string title, UIColor bg)
-    {
-        var btn = UIButton.FromType(UIButtonType.System);
-        btn.SetTitle(title, UIControlState.Normal);
-        btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(11);
-        btn.BackgroundColor = bg;
-        btn.Layer.CornerRadius = 7;
-        btn.TranslatesAutoresizingMaskIntoConstraints = false;
-        return btn;
-    }
-
     private void TogglePanel()
     {
         if (_panelVisible) HidePanel();
-        else
+        else ShowPanel();
+    }
+
+    private void ShowPanel()
+    {
+        _panelVisible = true;
+        UpdateMuteIcon();
+        _musicTrackLbl.Text = XactMusicStreaming.CurrentTrackInfo;
+        RebuildHotkeyButtons();
+
+        _panelContainer.Alpha = 0f;
+        _panelContainer.Transform = CGAffineTransform.MakeScale(0.96f, 0.96f);
+        _panelContainer.Hidden = false;
+        UIView.Animate(0.16, () =>
         {
-            _panelVisible = true;
-            _panelContainer.Hidden = false;
-            SwitchTab();
-        }
+            _panelContainer.Alpha = _panelAlpha;
+            _panelContainer.Transform = CGAffineTransform.MakeIdentity();
+            _triggerPill.Alpha = 0.95f;
+        });
     }
 
     private void HidePanel()
     {
         _panelVisible = false;
-        _panelContainer.Hidden = true;
+        UIView.Animate(0.14, () =>
+        {
+            _panelContainer.Alpha = 0f;
+            _panelContainer.Transform = CGAffineTransform.MakeScale(0.96f, 0.96f);
+            _triggerPill.Alpha = 0.62f;
+        }, () =>
+        {
+            _panelContainer.Hidden = true;
+            _panelContainer.Transform = CGAffineTransform.MakeIdentity();
+        });
+    }
+
+    private void HandleTriggerDrag(UIPanGestureRecognizer pan)
+    {
+        var delta = pan.TranslationInView(View);
+        pan.SetTranslation(CGPoint.Empty, View);
+        double nx = Math.Clamp((double)_triggerPill.Center.X + (double)delta.X, 24, (double)View!.Bounds.Width - 24);
+        double ny = Math.Clamp((double)_triggerPill.Center.Y + (double)delta.Y, 24, (double)View.Bounds.Height - 24);
+        _triggerPill.Center = new CGPoint(nx, ny);
+        if (pan.State == UIGestureRecognizerState.Ended) SavePrefs();
+    }
+
+    private void HandlePanelDrag(UIPanGestureRecognizer pan)
+    {
+        var delta = pan.TranslationInView(View);
+        pan.SetTranslation(CGPoint.Empty, View);
+        double maxX = Math.Max(8, (double)View!.Bounds.Width - (double)_panelFrame.Width - 8);
+        double maxY = Math.Max(8, (double)View.Bounds.Height - (double)_panelFrame.Height - 8);
+        double nx = Math.Clamp((double)_panelFrame.X + (double)delta.X, 8, maxX);
+        double ny = Math.Clamp((double)_panelFrame.Y + (double)delta.Y, 8, maxY);
+        _panelFrame = new CGRect(nx, ny, _panelFrame.Width, _panelFrame.Height);
+        ApplyPanelFrame();
+        if (pan.State == UIGestureRecognizerState.Ended) SavePrefs();
+    }
+
+    private void HandleResizeDrag(UIPanGestureRecognizer pan)
+    {
+        var delta = pan.TranslationInView(View);
+        pan.SetTranslation(CGPoint.Empty, View);
+        double maxW = (double)View!.Bounds.Width - (double)_panelFrame.X - 8;
+        double maxH = (double)View.Bounds.Height - (double)_panelFrame.Y - 8;
+        double nw = Math.Clamp((double)_panelFrame.Width + (double)delta.X, 230, Math.Max(230, maxW));
+        double nh = Math.Clamp((double)_panelFrame.Height + (double)delta.Y, 115, Math.Max(115, maxH));
+        _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, nw, nh);
+        ApplyPanelFrame();
+        if (pan.State == UIGestureRecognizerState.Ended) SavePrefs();
     }
 
     private void PromptCustomKey()
     {
         var alert = UIAlertController.Create(
-            "Send SMAPI Key",
-            "Enter any SMAPI SButton name (e.g. P, I, F1, F5, OemTilde, Space):",
+            "Отправить клавишу",
+            "Введите название клавиши SMAPI (например: P, F2, OemTilde, LeftControl).",
             UIAlertControllerStyle.Alert);
         alert.AddTextField(tf =>
         {
@@ -852,10 +893,10 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             tf.AutocapitalizationType = UITextAutocapitalizationType.None;
             tf.AutocorrectionType = UITextAutocorrectionType.No;
         });
-        alert.AddAction(UIAlertAction.Create("Cancel", UIAlertActionStyle.Cancel, null));
-        alert.AddAction(UIAlertAction.Create("Send", UIAlertActionStyle.Default, _ =>
+        alert.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+        alert.AddAction(UIAlertAction.Create("Нажать", UIAlertActionStyle.Default, _ =>
         {
-            string? key = alert.TextFields?[0]?.Text?.Trim();
+            string? key = alert.TextFields?[0].Text?.Trim();
             if (!string.IsNullOrEmpty(key))
             {
                 VirtualHotkeyOverlay.SendKeyTap(key);
@@ -863,40 +904,5 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             }
         }));
         PresentViewController(alert, true, null);
-    }
-
-    private void HandleTriggerDrag(UIPanGestureRecognizer gr)
-    {
-        var d = gr.TranslationInView(View);
-        var c = _togglePill.Center;
-        nfloat nx = (nfloat)Math.Clamp((double)(c.X + d.X), 26.0, (double)(View!.Bounds.Width - 26));
-        nfloat ny = (nfloat)Math.Clamp((double)(c.Y + d.Y), 22.0, (double)(View.Bounds.Height - 22));
-        _togglePill.Center = new CGPoint(nx, ny);
-        gr.SetTranslation(CGPoint.Empty, View);
-        if (gr.State == UIGestureRecognizerState.Ended) SavePrefs();
-    }
-
-    private void HandlePanelDrag(UIPanGestureRecognizer gr)
-    {
-        var d = gr.TranslationInView(View);
-        double nx = Math.Clamp((double)(_panelFrame.X + d.X), 6.0, Math.Max(6.0, (double)(View!.Bounds.Width - _panelFrame.Width - 6)));
-        double ny = Math.Clamp((double)(_panelFrame.Y + d.Y), 6.0, Math.Max(6.0, (double)(View.Bounds.Height - _panelFrame.Height - 6)));
-        _panelFrame = new CGRect(nx, ny, _panelFrame.Width, _panelFrame.Height);
-        ApplyPanelFrame();
-        gr.SetTranslation(CGPoint.Empty, View);
-        if (gr.State == UIGestureRecognizerState.Ended) SavePrefs();
-    }
-
-    private void HandleResizeDrag(UIPanGestureRecognizer gr)
-    {
-        var d = gr.TranslationInView(View);
-        double maxW = Math.Max(280.0, (double)(View!.Bounds.Width - _panelFrame.X - 8));
-        double maxH = Math.Max(150.0, (double)(View.Bounds.Height - _panelFrame.Y - 8));
-        double nw = Math.Clamp((double)(_panelFrame.Width + d.X), 280.0, maxW);
-        double nh = Math.Clamp((double)(_panelFrame.Height + d.Y), 140.0, maxH);
-        _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, nw, nh);
-        ApplyPanelFrame();
-        gr.SetTranslation(CGPoint.Empty, View);
-        if (gr.State == UIGestureRecognizerState.Ended) SavePrefs();
     }
 }

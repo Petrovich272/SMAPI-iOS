@@ -14,8 +14,12 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
+    internal const string HostVersion = "0.6.0";
+    internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
+
     public override UIWindow? Window { get; set; }
     private static Game? _runningGame;
+    private bool _isJit;
 
     public static void Main(string[] args)
     {
@@ -26,15 +30,75 @@ public class Program : UIApplicationDelegate
     {
         HostLogger.Init();
         var (jit, flags, rc) = JitProbe.Detect();
+        _isJit = jit;
         HostLogger.Log($"Device   : {UIDevice.CurrentDevice.Model} / iOS {UIDevice.CurrentDevice.SystemVersion}");
         HostLogger.Log($"Runtime  : {RuntimeInformation.FrameworkDescription} ({RuntimeInformation.ProcessArchitecture})");
         HostLogger.Log($"JIT Mode : {(jit ? "ARM64 JIT (CS_DEBUGGED=1)" : "0% JIT (Mono Interpreter)")} [rc={rc}, flags=0x{flags:X8}]");
         HarmonyNativeBridge.InitializeAndSelfTest();
 
         Window = new UIWindow(UIScreen.MainScreen.Bounds);
-        Window.RootViewController = new LauncherViewController(jit, LaunchNativeMobileGame);
+
+        bool readyForAutoLaunch = IsGameReady(out bool hasSmapi, out _) && hasSmapi && GetAutoLaunchEnabled();
+        if (readyForAutoLaunch)
+        {
+            Window.RootViewController = new AutoLaunchSplashViewController(
+                onAutoLaunch: onError => LaunchNativeMobileGame(useSmapi: true, onError),
+                onOpenSettings: initialError => TransitionToHub(initialError));
+        }
+        else
+        {
+            Window.RootViewController = CreateHubNavigationController();
+        }
+
         Window.MakeKeyAndVisible();
         return true;
+    }
+
+    internal static bool GetAutoLaunchEnabled()
+    {
+        var ud = NSUserDefaults.StandardUserDefaults;
+        if (ud.ValueForKey(new NSString(AutoLaunchPrefKey)) == null)
+            return true; // Default ON after initial setup
+        return ud.BoolForKey(AutoLaunchPrefKey);
+    }
+
+    internal static void SetAutoLaunchEnabled(bool enabled)
+    {
+        var ud = NSUserDefaults.StandardUserDefaults;
+        ud.SetBool(enabled, AutoLaunchPrefKey);
+        ud.Synchronize();
+    }
+
+    internal static bool IsGameReady(out bool hasSmapi, out int xnbCount)
+    {
+        string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
+        string contentDir = Path.Combine(gameDataDir, "Content");
+        string gameDll = Path.Combine(gameDataDir, "StardewValley.Mobile.iOS.dll");
+        string smapiDll = Path.Combine(gameDataDir, "StardewModdingAPI.dll");
+
+        hasSmapi = File.Exists(smapiDll);
+        xnbCount = Directory.Exists(contentDir)
+            ? Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Count()
+            : 0;
+        return File.Exists(gameDll) && xnbCount > 0;
+    }
+
+    private UINavigationController CreateHubNavigationController(string? initialError = null)
+    {
+        var hub = new NativeLauncherViewController(_isJit, LaunchNativeMobileGame, initialError);
+        var nav = new UINavigationController(hub);
+        nav.NavigationBar.PrefersLargeTitles = true;
+        return nav;
+    }
+
+    private void TransitionToHub(string? initialError = null)
+    {
+        if (Window == null) return;
+        var nav = CreateHubNavigationController(initialError);
+        UIView.Transition(Window, 0.25, UIViewAnimationOptions.TransitionCrossDissolve, () =>
+        {
+            Window.RootViewController = nav;
+        }, null);
     }
 
     [ThreadStatic]
@@ -49,12 +113,12 @@ public class Program : UIApplicationDelegate
 
         if (!File.Exists(gameDll))
         {
-            onStatusError("StardewValley.Mobile.iOS.dll not found in Documents/GameData/. Tap 'Import .zip' and select GameData.zip first.");
+            onStatusError("Не найден StardewValley.Mobile.iOS.dll. Импортируйте GameData.zip.");
             return;
         }
         if (!Directory.Exists(contentDir) || !Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Any())
         {
-            onStatusError("Content/*.xnb files missing in Documents/GameData/Content/.");
+            onStatusError("Отсутствуют файлы Content/*.xnb. Импортируйте GameData.zip.");
             return;
         }
 
@@ -62,8 +126,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.5.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
-            // Ensure host native SkiaSharp assembly is loaded in Default ALC before SMAPI/mods resolve it
+            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v{HostVersion}, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
             _ = typeof(SkiaSharp.SKBitmap).Assembly;
             XactMusicStreaming.Install();
 
@@ -106,7 +169,6 @@ public class Program : UIApplicationDelegate
                 if (sb is Microsoft.Xna.Framework.Audio.SoundBank bank) bank.PlayCue(name);
             };
 
-            // Run TitleContainer static ctor first (so PlatformInit runs), then redirect Location -> Documents/GameData
             System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(TitleContainer).TypeHandle);
             var locField = typeof(TitleContainer).GetField("<Location>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
             var locProp = typeof(TitleContainer).GetProperty("Location", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
@@ -165,8 +227,8 @@ public class Program : UIApplicationDelegate
         catch (Exception ex)
         {
             var root = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
-            string err = $"Boot failed: {root.GetType().Name}: {root.Message}\n{root.InnerException?.Message}\n{root.StackTrace}";
-            HostLogger.Log(err);
+            string err = $"Ошибка запуска: {root.GetType().Name}: {root.Message}";
+            HostLogger.Log($"{err}\n{root.InnerException?.Message}\n{root.StackTrace}");
             onStatusError(err);
         }
     }
@@ -178,193 +240,470 @@ public class Program : UIApplicationDelegate
     }
 }
 
-internal sealed class LauncherViewController : UIViewController, IUIDocumentPickerDelegate
+/// <summary>
+/// Minimal native iOS auto-launch screen shown briefly when GameData + SMAPI are already installed.
+/// Launches Stardew Valley automatically after 1.5s unless the user taps "Моды и настройки".
+/// </summary>
+internal sealed class AutoLaunchSplashViewController : UIViewController
 {
-    private readonly bool _jit;
-    private readonly Action<bool, Action<string>> _launchAction;
-    private UILabel _statusLabel = null!;
-    private UIButton _launchSmapiBtn = null!;
-    private UIButton _launchVanillaBtn = null!;
-    private UIButton _importBtn = null!;
-    private UITextView _logView = null!;
+    private readonly Action<Action<string>> _onAutoLaunch;
+    private readonly Action<string?> _onOpenSettings;
+    private NSTimer? _timer;
+    private bool _handled;
+    private UIButton _settingsBtn = null!;
+    private UILabel _statusLbl = null!;
 
-    public LauncherViewController(bool jit, Action<bool, Action<string>> launchAction)
+    public AutoLaunchSplashViewController(Action<Action<string>> onAutoLaunch, Action<string?> onOpenSettings)
     {
-        _jit = jit;
-        _launchAction = launchAction;
+        _onAutoLaunch = onAutoLaunch;
+        _onOpenSettings = onOpenSettings;
     }
 
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        View!.BackgroundColor = UIColor.FromRGB(20, 30, 48);
+        View!.BackgroundColor = UIColor.SystemBackground;
 
-        var stack = new UIStackView
+        var centerStack = new UIStackView
         {
             Axis = UILayoutConstraintAxis.Vertical,
             Spacing = 10,
-            Alignment = UIStackViewAlignment.Fill,
+            Alignment = UIStackViewAlignment.Center,
             TranslatesAutoresizingMaskIntoConstraints = false
         };
 
-        var title = new UILabel
+        var titleLbl = new UILabel
         {
-            Text = "StardewMobile iOS v0.5.0 — SMAPI + Music + Mod Manager",
-            TextColor = UIColor.White,
-            Font = UIFont.BoldSystemFontOfSize(20),
-            TextAlignment = UITextAlignment.Center
+            Text = "Stardew Valley",
+            TextColor = UIColor.Label,
+            Font = UIFont.SystemFontOfSize(28, UIFontWeight.Semibold)
         };
 
-        _statusLabel = new UILabel
+        _statusLbl = new UILabel
         {
-            TextColor = UIColor.FromRGB(190, 215, 255),
-            Font = UIFont.SystemFontOfSize(13),
-            Lines = 0,
-            TextAlignment = UITextAlignment.Center
+            Text = "Запуск SMAPI…",
+            TextColor = UIColor.SecondaryLabel,
+            Font = UIFont.SystemFontOfSize(14, UIFontWeight.Regular)
         };
 
-        var btnRow = new UIStackView
+        var spinner = new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium);
+        spinner.StartAnimating();
+
+        centerStack.AddArrangedSubview(titleLbl);
+        centerStack.AddArrangedSubview(_statusLbl);
+        centerStack.AddArrangedSubview(spinner);
+
+        _settingsBtn = UIButton.FromType(UIButtonType.System);
+        _settingsBtn.SetTitle("  Моды и настройки", UIControlState.Normal);
+        var symCfg = UIImageSymbolConfiguration.Create(14, UIImageSymbolWeight.Medium);
+        _settingsBtn.SetImage(UIImage.GetSystemImage("slider.horizontal.3", symCfg), UIControlState.Normal);
+        _settingsBtn.TintColor = UIColor.Label;
+        _settingsBtn.TitleLabel!.Font = UIFont.SystemFontOfSize(15, UIFontWeight.Medium);
+        _settingsBtn.BackgroundColor = UIColor.SecondarySystemFill;
+        _settingsBtn.Layer.CornerRadius = 22;
+        _settingsBtn.ContentEdgeInsets = new UIEdgeInsets(0, 20, 0, 20);
+        _settingsBtn.TranslatesAutoresizingMaskIntoConstraints = false;
+        _settingsBtn.TouchUpInside += (_, _) =>
         {
-            Axis = UILayoutConstraintAxis.Horizontal,
-            Spacing = 8,
-            Distribution = UIStackViewDistribution.FillEqually
+            if (_handled) return;
+            _handled = true;
+            _timer?.Invalidate();
+            _timer = null;
+            _onOpenSettings(null);
         };
 
-        _importBtn = MakeButton("Import .zip", UIColor.FromRGB(46, 108, 184));
-        _importBtn.TouchUpInside += (_, _) => OpenZipPicker();
-
-        var modsBtn = MakeButton("Mods", UIColor.FromRGB(178, 132, 46));
-        modsBtn.TouchUpInside += (_, _) =>
-        {
-            var mgr = new ModManagerViewController(inGame: false, onChanged: RefreshStatus);
-            PresentViewController(mgr, true, null);
-        };
-
-        var copyBtn = MakeButton("Copy Log", UIColor.FromRGB(92, 74, 138));
-        copyBtn.TouchUpInside += (_, _) =>
-        {
-            UIPasteboard.General.String = _logView.Text ?? "";
-            copyBtn.SetTitle("Copied!", UIControlState.Normal);
-        };
-
-        _launchVanillaBtn = MakeButton("Vanilla", UIColor.FromRGB(70, 95, 115));
-        _launchVanillaBtn.TouchUpInside += (_, _) => TriggerLaunch(useSmapi: false);
-
-        _launchSmapiBtn = MakeButton("Launch SMAPI", UIColor.FromRGB(42, 148, 86));
-        _launchSmapiBtn.TouchUpInside += (_, _) => TriggerLaunch(useSmapi: true);
-
-        btnRow.AddArrangedSubview(_importBtn);
-        btnRow.AddArrangedSubview(modsBtn);
-        btnRow.AddArrangedSubview(copyBtn);
-        btnRow.AddArrangedSubview(_launchVanillaBtn);
-        btnRow.AddArrangedSubview(_launchSmapiBtn);
-
-        _logView = new UITextView
-        {
-            BackgroundColor = UIColor.FromRGB(12, 18, 30),
-            TextColor = UIColor.FromRGB(170, 240, 190),
-            Font = UIFont.FromName("Menlo", 10.5f) ?? UIFont.SystemFontOfSize(10.5f),
-            Editable = false,
-            Layer = { CornerRadius = 8 }
-        };
-
-        stack.AddArrangedSubview(title);
-        stack.AddArrangedSubview(_statusLabel);
-        stack.AddArrangedSubview(btnRow);
-        stack.AddArrangedSubview(_logView);
-        View.AddSubview(stack);
+        View.AddSubview(centerStack);
+        View.AddSubview(_settingsBtn);
 
         NSLayoutConstraint.ActivateConstraints(new[]
         {
-            stack.TopAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TopAnchor, 12),
-            stack.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -12),
-            stack.LeadingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.LeadingAnchor, 16),
-            stack.TrailingAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.TrailingAnchor, -16),
-            btnRow.HeightAnchor.ConstraintEqualTo(44)
-        });
+            centerStack.CenterXAnchor.ConstraintEqualTo(View.CenterXAnchor),
+            centerStack.CenterYAnchor.ConstraintEqualTo(View.CenterYAnchor, -16),
 
-        RefreshStatus();
+            _settingsBtn.CenterXAnchor.ConstraintEqualTo(View.CenterXAnchor),
+            _settingsBtn.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -28),
+            _settingsBtn.HeightAnchor.ConstraintEqualTo(44)
+        });
+    }
+
+    public override void ViewDidAppear(bool animated)
+    {
+        base.ViewDidAppear(animated);
+        if (_handled || _timer != null) return;
+
+        _timer = NSTimer.CreateScheduledTimer(1.5, _ =>
+        {
+            if (_handled) return;
+            _handled = true;
+            _settingsBtn.Hidden = true;
+            _statusLbl.Text = "Загрузка игры…";
+            _onAutoLaunch(err =>
+            {
+                InvokeOnMainThread(() => _onOpenSettings(err));
+            });
+        });
+    }
+}
+
+/// <summary>
+/// Clean native Apple iOS InsetGrouped Hub (Setup + Mod Manager + Settings).
+/// Follows iOS Settings HIG: semantic colors, SF Symbols, native switches, swipe-to-delete, zero clutter.
+/// </summary>
+internal sealed class NativeLauncherViewController : UITableViewController, IUIDocumentPickerDelegate
+{
+    private readonly bool _isJit;
+    private readonly Action<bool, Action<string>> _launchAction;
+    private string? _initialError;
+
+    private List<InstalledModEntry> _mods = new();
+    private bool _hasGameData;
+    private bool _hasSmapi;
+    private int _xnbCount;
+    private bool _busy;
+
+    public NativeLauncherViewController(bool isJit, Action<bool, Action<string>> launchAction, string? initialError = null)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _isJit = isJit;
+        _launchAction = launchAction;
+        _initialError = initialError;
+        Title = "Stardew Valley";
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        NavigationItem.LargeTitleDisplayMode = UINavigationItemLargeTitleDisplayMode.Always;
+        TableView.RowHeight = UITableView.AutomaticDimension;
+        TableView.EstimatedRowHeight = 52;
+
+        ReloadAll();
+    }
+
+    public override void ViewDidAppear(bool animated)
+    {
+        base.ViewDidAppear(animated);
+        if (!string.IsNullOrEmpty(_initialError))
+        {
+            string err = _initialError;
+            _initialError = null;
+            ShowAlert("Не удалось запустить игру", err);
+        }
+    }
+
+    private void ReloadAll()
+    {
+        _hasGameData = Program.IsGameReady(out _hasSmapi, out _xnbCount);
+        _mods = ModDirectoryService.ScanMods();
+        UpdateNavButtons();
+        TableView.ReloadData();
+    }
+
+    private void UpdateNavButtons()
+    {
+        if (_hasGameData && _hasSmapi)
+        {
+            var playItem = new UIBarButtonItem("Играть", UIBarButtonItemStyle.Done, (_, _) => TriggerLaunch(useSmapi: true))
+            {
+                Enabled = !_busy
+            };
+            NavigationItem.RightBarButtonItem = playItem;
+        }
+        else
+        {
+            NavigationItem.RightBarButtonItem = null;
+        }
+    }
+
+    private bool IsFullyReady => _hasGameData && _hasSmapi;
+
+    public override nint NumberOfSections(UITableView tableView) => 3;
+
+    public override nint RowsInSection(UITableView tableView, nint section)
+    {
+        return section switch
+        {
+            0 => IsFullyReady ? 2 : 3, // Ready: Play + AutoLaunch | Setup: GameData status + SMAPI status + Import
+            1 => _mods.Count + 1,      // Mods list + Add mod (.zip)
+            2 => _hasGameData ? 3 : 2, // Tools: [Vanilla], Import archive, Logs
+            _ => 0
+        };
+    }
+
+    public override string? TitleForHeader(UITableView tableView, nint section)
+    {
+        return section switch
+        {
+            0 => IsFullyReady ? null : "Первая настройка",
+            1 => _mods.Count > 0 ? $"Моды ({_mods.Count})" : "Моды",
+            2 => "Дополнительно",
+            _ => null
+        };
+    }
+
+    public override string? TitleForFooter(UITableView tableView, nint section)
+    {
+        if (section == 0)
+        {
+            return IsFullyReady
+                ? "При включённом автозапуске игра открывается сразу. Чтобы вернуться в это меню, нажмите «Моды и настройки» на экране запуска."
+                : "Импортируйте GameData.zip и SMAPI-iOS.zip. После настройки это окно будет открываться только по запросу.";
+        }
+        if (section == 1)
+        {
+            return "Переключайте моды перед запуском игры. Нажмите на мод, чтобы изменить config.json, или смахните влево для удаления.";
+        }
+        if (section == 2)
+        {
+            string jitText = _isJit ? "ARM64 JIT" : "0% JIT";
+            return $"v{Program.HostVersion} · {jitText} · Harmony: {HarmonyNativeBridge.StatusSummary} · XNB: {_xnbCount}";
+        }
+        return null;
+    }
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+    {
+        int sec = (int)indexPath.Section;
+        int row = (int)indexPath.Row;
+
+        // Section 0: Launch / First-time Setup
+        if (sec == 0)
+        {
+            if (!IsFullyReady)
+            {
+                if (row == 0 || row == 1)
+                {
+                    var cell = DequeueCell(tableView, "setupStatus", UITableViewCellStyle.Value1);
+                    bool ok = row == 0 ? _hasGameData : _hasSmapi;
+                    cell.SelectionStyle = UITableViewCellSelectionStyle.None;
+                    cell.Accessory = UITableViewCellAccessory.None;
+                    cell.AccessoryView = null;
+                    cell.ImageView.Image = UIImage.GetSystemImage(ok ? "checkmark.circle.fill" : "circle");
+                    cell.ImageView.TintColor = ok ? UIColor.SystemGreen : UIColor.TertiaryLabel;
+                    cell.TextLabel.Text = row == 0 ? "Файлы игры (GameData)" : "Модлоудер (SMAPI)";
+                    cell.TextLabel.TextColor = UIColor.Label;
+                    cell.DetailTextLabel.Text = ok ? "Установлено" : "Не найдено";
+                    cell.DetailTextLabel.TextColor = ok ? UIColor.SecondaryLabel : UIColor.SystemOrange;
+                    return cell;
+                }
+                else
+                {
+                    return MakeActionCell(tableView, "Импортировать .zip", "square.and.arrow.down", UIColor.SystemBlue);
+                }
+            }
+            else
+            {
+                if (row == 0)
+                {
+                    var cell = DequeueCell(tableView, "playRow", UITableViewCellStyle.Subtitle);
+                    int activeMods = _mods.Count(m => m.IsEnabled);
+                    cell.SelectionStyle = UITableViewCellSelectionStyle.Default;
+                    cell.Accessory = UITableViewCellAccessory.None;
+                    cell.AccessoryView = null;
+                    cell.ImageView.Image = UIImage.GetSystemImage("play.fill");
+                    cell.ImageView.TintColor = UIColor.SystemBlue;
+                    cell.TextLabel.Text = _busy ? "Запуск…" : "Играть с SMAPI";
+                    cell.TextLabel.TextColor = UIColor.SystemBlue;
+                    cell.TextLabel.Font = UIFont.SystemFontOfSize(17, UIFontWeight.Semibold);
+                    cell.DetailTextLabel.Text = activeMods > 0 ? $"Активных модов: {activeMods}" : "Моды не включены";
+                    cell.DetailTextLabel.TextColor = UIColor.SecondaryLabel;
+                    return cell;
+                }
+                else
+                {
+                    var cell = DequeueCell(tableView, "autoLaunchRow", UITableViewCellStyle.Default);
+                    cell.SelectionStyle = UITableViewCellSelectionStyle.None;
+                    cell.ImageView.Image = UIImage.GetSystemImage("bolt");
+                    cell.ImageView.TintColor = UIColor.SecondaryLabel;
+                    cell.TextLabel.Text = "Автозапуск";
+                    cell.TextLabel.TextColor = UIColor.Label;
+                    var sw = new UISwitch { On = Program.GetAutoLaunchEnabled() };
+                    sw.ValueChanged += (_, _) => Program.SetAutoLaunchEnabled(sw.On);
+                    cell.AccessoryView = sw;
+                    return cell;
+                }
+            }
+        }
+
+        // Section 1: Installed Mods + Add Mod
+        if (sec == 1)
+        {
+            if (row == _mods.Count)
+            {
+                return MakeActionCell(tableView, "Добавить мод (.zip)", "plus.circle.fill", UIColor.SystemBlue);
+            }
+
+            var mod = _mods[row];
+            var cell = DequeueCell(tableView, "modRow", UITableViewCellStyle.Subtitle);
+            cell.SelectionStyle = mod.ConfigPath != null ? UITableViewCellSelectionStyle.Default : UITableViewCellSelectionStyle.None;
+            cell.ImageView.Image = UIImage.GetSystemImage("puzzlepiece.extension");
+            cell.ImageView.TintColor = mod.IsEnabled ? UIColor.SystemBlue : UIColor.TertiaryLabel;
+            cell.TextLabel.Text = mod.DisplayName;
+            cell.TextLabel.TextColor = mod.IsEnabled ? UIColor.Label : UIColor.SecondaryLabel;
+            cell.TextLabel.Font = UIFont.SystemFontOfSize(16, UIFontWeight.Regular);
+
+            var metaParts = new List<string>();
+            if (!string.IsNullOrEmpty(mod.Version)) metaParts.Add($"v{mod.Version}");
+            if (!string.IsNullOrEmpty(mod.Author)) metaParts.Add(mod.Author);
+            if (mod.ConfigPath != null) metaParts.Add("config.json");
+            cell.DetailTextLabel.Text = string.Join(" · ", metaParts);
+            cell.DetailTextLabel.TextColor = UIColor.SecondaryLabel;
+
+            var sw = new UISwitch { On = mod.IsEnabled };
+            sw.ValueChanged += (_, _) =>
+            {
+                if (ModDirectoryService.ToggleMod(mod, sw.On))
+                    ReloadAll();
+                else
+                    sw.SetState(mod.IsEnabled, animated: true);
+            };
+            cell.AccessoryView = sw;
+            return cell;
+        }
+
+        // Section 2: Tools
+        int toolIdx = _hasGameData ? row : row + 1;
+        return toolIdx switch
+        {
+            0 => MakeToolCell(tableView, "Запустить без модов (Vanilla)", "gamecontroller", disclosure: false),
+            1 => MakeToolCell(tableView, "Импортировать архив (.zip)", "square.and.arrow.down", disclosure: false),
+            _ => MakeToolCell(tableView, "Журнал SMAPI", "doc.text", disclosure: true)
+        };
+    }
+
+    private static UITableViewCell DequeueCell(UITableView tv, string id, UITableViewCellStyle style)
+    {
+        return tv.DequeueReusableCell(id) ?? new UITableViewCell(style, id);
+    }
+
+    private static UITableViewCell MakeActionCell(UITableView tv, string title, string symbol, UIColor tint)
+    {
+        var cell = DequeueCell(tv, "actionCell", UITableViewCellStyle.Default);
+        cell.SelectionStyle = UITableViewCellSelectionStyle.Default;
+        cell.Accessory = UITableViewCellAccessory.None;
+        cell.AccessoryView = null;
+        cell.ImageView.Image = UIImage.GetSystemImage(symbol);
+        cell.ImageView.TintColor = tint;
+        cell.TextLabel.Text = title;
+        cell.TextLabel.TextColor = tint;
+        cell.TextLabel.Font = UIFont.SystemFontOfSize(16, UIFontWeight.Regular);
+        return cell;
+    }
+
+    private static UITableViewCell MakeToolCell(UITableView tv, string title, string symbol, bool disclosure)
+    {
+        var cell = DequeueCell(tv, "toolCell", UITableViewCellStyle.Default);
+        cell.SelectionStyle = UITableViewCellSelectionStyle.Default;
+        cell.Accessory = disclosure ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None;
+        cell.AccessoryView = null;
+        cell.ImageView.Image = UIImage.GetSystemImage(symbol);
+        cell.ImageView.TintColor = UIColor.SecondaryLabel;
+        cell.TextLabel.Text = title;
+        cell.TextLabel.TextColor = UIColor.Label;
+        cell.TextLabel.Font = UIFont.SystemFontOfSize(16, UIFontWeight.Regular);
+        return cell;
+    }
+
+    public override void RowSelected(UITableView tableView, NSIndexPath indexPath)
+    {
+        tableView.DeselectRow(indexPath, animated: true);
+        if (_busy) return;
+
+        int sec = (int)indexPath.Section;
+        int row = (int)indexPath.Row;
+
+        if (sec == 0)
+        {
+            if (!IsFullyReady && row == 2)
+                OpenZipPicker();
+            else if (IsFullyReady && row == 0)
+                TriggerLaunch(useSmapi: true);
+            return;
+        }
+
+        if (sec == 1)
+        {
+            if (row == _mods.Count)
+            {
+                OpenZipPicker();
+                return;
+            }
+
+            var mod = _mods[row];
+            if (mod.ConfigPath != null)
+            {
+                var editor = new ModConfigEditorViewController(mod.DisplayName, mod.ConfigPath, onSaved: ReloadAll);
+                NavigationController?.PushViewController(editor, animated: true);
+            }
+            return;
+        }
+
+        if (sec == 2)
+        {
+            int toolIdx = _hasGameData ? row : row + 1;
+            switch (toolIdx)
+            {
+                case 0:
+                    TriggerLaunch(useSmapi: false);
+                    break;
+                case 1:
+                    OpenZipPicker();
+                    break;
+                case 2:
+                    NavigationController?.PushViewController(new LogViewerViewController(), animated: true);
+                    break;
+            }
+        }
+    }
+
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(UITableView tableView, NSIndexPath indexPath)
+    {
+        if (indexPath.Section != 1 || indexPath.Row >= _mods.Count)
+            return null;
+
+        var mod = _mods[indexPath.Row];
+        var deleteAction = UIContextualAction.FromContextualActionStyle(
+            UIContextualActionStyle.Destructive,
+            "Удалить",
+            (_, _, completion) =>
+            {
+                var confirm = UIAlertController.Create(
+                    $"Удалить «{mod.DisplayName}»?",
+                    "Папка мода будет удалена без возможности восстановления.",
+                    UIAlertControllerStyle.ActionSheet);
+                confirm.AddAction(UIAlertAction.Create("Удалить", UIAlertActionStyle.Destructive, _ =>
+                {
+                    ModDirectoryService.DeleteMod(mod);
+                    ReloadAll();
+                }));
+                confirm.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+
+                if (confirm.PopoverPresentationController != null && tableView.CellAt(indexPath) is UIView anchor)
+                {
+                    confirm.PopoverPresentationController.SourceView = anchor;
+                    confirm.PopoverPresentationController.SourceRect = anchor.Bounds;
+                }
+                PresentViewController(confirm, true, null);
+                completion(true);
+            });
+        return UISwipeActionsConfiguration.FromActions(new[] { deleteAction });
     }
 
     private void TriggerLaunch(bool useSmapi)
     {
-        _launchSmapiBtn.Enabled = false;
-        _launchVanillaBtn.Enabled = false;
-        _logView.Text = useSmapi
-            ? "Booting Stardew Valley with SMAPI 4.5.2...\n"
-            : "Booting Vanilla Stardew Valley...\n";
+        _busy = true;
+        UpdateNavButtons();
+        TableView.ReloadSections(NSIndexSet.FromIndex(0), UITableViewRowAnimation.None);
+
         _launchAction(useSmapi, err =>
         {
             InvokeOnMainThread(() =>
             {
-                _launchSmapiBtn.Enabled = true;
-                _launchVanillaBtn.Enabled = true;
-                _logView.Text = err;
+                _busy = false;
+                ReloadAll();
+                ShowAlert("Ошибка запуска", err);
             });
         });
-    }
-
-    private static UIButton MakeButton(string title, UIColor bg)
-    {
-        var btn = UIButton.FromType(UIButtonType.System);
-        btn.SetTitle(title, UIControlState.Normal);
-        btn.SetTitleColor(UIColor.White, UIControlState.Normal);
-        btn.TitleLabel!.Font = UIFont.BoldSystemFontOfSize(13.5f);
-        btn.BackgroundColor = bg;
-        btn.Layer.CornerRadius = 10;
-        return btn;
-    }
-
-    private void RefreshStatus()
-    {
-        string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
-        string contentDir = Path.Combine(gameDataDir, "Content");
-        string gameDll = Path.Combine(gameDataDir, "StardewValley.Mobile.iOS.dll");
-        string smapiDll = Path.Combine(gameDataDir, "StardewModdingAPI.dll");
-        string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
-
-        int xnbCount = Directory.Exists(contentDir)
-            ? Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Count()
-            : 0;
-        bool hasDll = File.Exists(gameDll);
-        bool hasSmapi = File.Exists(smapiDll);
-        int modCount = Directory.Exists(modsDir)
-            ? Directory.EnumerateFiles(modsDir, "manifest.json", SearchOption.AllDirectories).Count()
-            : 0;
-
-        string jitText = _jit ? "ARM64 JIT" : "0% JIT (Interpreter)";
-        _statusLabel.Text =
-            $"Mode: {jitText} | Harmony: {HarmonyNativeBridge.StatusSummary}\n" +
-            $"Game: {(hasDll && xnbCount > 0 ? $"READY ({xnbCount} xnb)" : "MISSING")} | " +
-            $"SMAPI: {(hasSmapi ? "READY" : "NOT INSTALLED")} | Mods: {modCount}";
-
-        bool canBoot = hasDll && xnbCount > 0;
-        _launchVanillaBtn.Enabled = canBoot;
-        _launchVanillaBtn.Alpha = canBoot ? 1.0f : 0.45f;
-        _launchSmapiBtn.Enabled = canBoot && hasSmapi;
-        _launchSmapiBtn.Alpha = (canBoot && hasSmapi) ? 1.0f : 0.45f;
-
-        var sb = new System.Text.StringBuilder();
-        if (File.Exists(HostLogger.LogPath))
-            sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
-
-        string smapiLog = Path.Combine(HostLogger.DocumentsDir, "ErrorLogs", "SMAPI-latest.txt");
-        if (File.Exists(smapiLog))
-        {
-            sb.AppendLine("=== SMAPI-latest.txt (tail) ===");
-            var lines = File.ReadAllLines(smapiLog);
-            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 80)))
-                sb.AppendLine(l);
-        }
-
-        if (File.Exists(HostLogger.PrevLogPath))
-        {
-            sb.AppendLine("=== PREVIOUS HOST LOG (tail) ===");
-            var lines = File.ReadAllLines(HostLogger.PrevLogPath);
-            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 60)))
-                sb.AppendLine(l);
-        }
-        _logView.Text = sb.ToString();
     }
 
     private void OpenZipPicker()
@@ -380,8 +719,10 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         if (urls.Length == 0 || string.IsNullOrEmpty(urls[0].Path)) return;
         string zipPath = urls[0].Path!;
         string zipName = Path.GetFileName(zipPath);
-        _importBtn.Enabled = false;
-        _logView.Text = $"Inspecting & extracting {zipName}...\nPlease wait...";
+
+        _busy = true;
+        var progressAlert = UIAlertController.Create("Импорт архива", $"Распаковка {zipName}…", UIAlertControllerStyle.Alert);
+        PresentViewController(progressAlert, true, null);
 
         Task.Run(() =>
         {
@@ -391,8 +732,12 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
                 HostLogger.Log(summary);
                 InvokeOnMainThread(() =>
                 {
-                    _importBtn.Enabled = true;
-                    RefreshStatus();
+                    _busy = false;
+                    progressAlert.DismissViewController(true, () =>
+                    {
+                        ReloadAll();
+                        ShowAlert("Готово", summary);
+                    });
                 });
             }
             catch (Exception ex)
@@ -400,11 +745,22 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
                 HostLogger.Log($"Import failed: {ex}");
                 InvokeOnMainThread(() =>
                 {
-                    _importBtn.Enabled = true;
-                    _logView.Text = $"Import error: {ex.Message}";
+                    _busy = false;
+                    progressAlert.DismissViewController(true, () =>
+                    {
+                        ReloadAll();
+                        ShowAlert("Ошибка импорта", ex.Message);
+                    });
                 });
             }
         });
+    }
+
+    private void ShowAlert(string title, string message)
+    {
+        var alert = UIAlertController.Create(title, message, UIAlertControllerStyle.Alert);
+        alert.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
+        PresentViewController(alert, true, null);
     }
 
     internal static string ImportArchiveSmart(string zipPath, string zipName)
@@ -427,28 +783,25 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         if (hasSmapi)
         {
-            // Extract SMAPI runtime into GameData/ and any bundled Mods/ directly into Documents/Mods/
             foreach (var entry in archive.Entries)
             {
                 string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
                 if (string.IsNullOrEmpty(norm) || norm.EndsWith('/')) continue;
 
-                string destPath;
-                if (norm.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase))
-                    destPath = Path.Combine(modsDir, norm["Mods/".Length..]);
-                else
-                    destPath = Path.Combine(gameDataDir, norm);
+                string destPath = norm.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase)
+                    ? Path.Combine(modsDir, norm["Mods/".Length..])
+                    : Path.Combine(gameDataDir, norm);
 
                 Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
                 entry.ExtractToFile(destPath, overwrite: true);
             }
-            return $"Imported SMAPI package '{zipName}' -> Documents/GameData/ (+ Mods/)";
+            return $"Установлен SMAPI из «{zipName}».";
         }
 
         if (hasGameData)
         {
             ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
-            return $"Imported GameData archive '{zipName}' -> {gameDataDir}";
+            return $"Импортированы файлы игры из «{zipName}».";
         }
 
         if (hasManifest)
@@ -459,11 +812,11 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
                 : modsDir;
             Directory.CreateDirectory(targetDir);
             ZipFile.ExtractToDirectory(zipPath, targetDir, overwriteFiles: true);
-            return $"Imported SMAPI Mod '{zipName}' -> {targetDir}";
+            return $"Установлен мод из «{zipName}».";
         }
 
         ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
-        return $"Imported archive '{zipName}' -> {gameDataDir}";
+        return $"Архив «{zipName}» распакован в GameData.";
     }
 }
 
@@ -530,9 +883,8 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.5.0 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v{Program.HostVersion} Boot ({DateTime.UtcNow:O}) ===");
 
-        // Mirror Console.WriteLine / Console.Error from StardewValley & SMAPI directly into our log file
         Console.SetOut(new MirrorWriter(_writer));
         Console.SetError(new MirrorWriter(_writer));
     }
