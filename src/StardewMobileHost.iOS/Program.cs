@@ -62,7 +62,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.4.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
+            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.4.5, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
             // Ensure host native SkiaSharp assembly is loaded in Default ALC before SMAPI/mods resolve it
             _ = typeof(SkiaSharp.SKBitmap).Assembly;
 
@@ -143,6 +143,7 @@ public class Program : UIApplicationDelegate
                 var smapiProgram = smapiAsm.GetType("StardewModdingAPI.Program", throwOnError: true)!;
                 var mainMethod = smapiProgram.GetMethod("Main", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
                 HostLogger.Log("Invoking StardewModdingAPI.Program.Main()...");
+                Task.Delay(1500).ContinueWith(_ => VirtualHotkeyOverlay.Install());
                 mainMethod.Invoke(null, new object[] { Array.Empty<string>() });
                 return;
             }
@@ -207,7 +208,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         var title = new UILabel
         {
-            Text = "StardewMobile iOS v0.4.0 — SMAPI + 0% JIT Harmony",
+            Text = "StardewMobile iOS v0.4.5 — SMAPI + 0% JIT Harmony",
             TextColor = UIColor.White,
             Font = UIFont.BoldSystemFontOfSize(20),
             TextAlignment = UITextAlignment.Center
@@ -520,7 +521,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.4.0 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.4.5 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley & SMAPI directly into our log file
         Console.SetOut(new MirrorWriter(_writer));
