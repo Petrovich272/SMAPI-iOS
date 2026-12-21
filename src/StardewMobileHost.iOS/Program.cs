@@ -35,6 +35,9 @@ public class Program : UIApplicationDelegate
         return true;
     }
 
+    [ThreadStatic]
+    private static bool _inFirstChance;
+
     private void LaunchNativeMobileGame(Action<string> onStatusError)
     {
         string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
@@ -54,11 +57,24 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.4) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.5) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
                 HostLogger.Log($"[UNOBSERVED TASK] {e.Exception}");
+            AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
+            {
+                if (_inFirstChance) return;
+                _inFirstChance = true;
+                try
+                {
+                    var ex = e.Exception;
+                    if (ex is FileNotFoundException fnf && (fnf.Message.Contains(".ru-RU") || fnf.Message.Contains(".en-US")))
+                        return;
+                    HostLogger.Log($"[1stChance] {ex.GetType().Name}: {ex.Message}");
+                }
+                finally { _inFirstChance = false; }
+            };
 
             MobileTexture2DReader.Register();
             HostLogger.Log("Registered MobileTexture2DReader for packed mobile XNB textures.");
@@ -178,7 +194,14 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         _importBtn = MakeButton("Import GameData.zip", UIColor.FromRGB(46, 108, 184));
         _importBtn.TouchUpInside += (_, _) => OpenZipPicker();
 
-        _launchBtn = MakeButton("Launch Mobile Stardew", UIColor.FromRGB(42, 148, 86));
+        var copyBtn = MakeButton("Copy Log", UIColor.FromRGB(92, 74, 138));
+        copyBtn.TouchUpInside += (_, _) =>
+        {
+            UIPasteboard.General.String = _logView.Text ?? "";
+            copyBtn.SetTitle("Copied!", UIControlState.Normal);
+        };
+
+        _launchBtn = MakeButton("Launch Stardew", UIColor.FromRGB(42, 148, 86));
         _launchBtn.TouchUpInside += (_, _) =>
         {
             _launchBtn.Enabled = false;
@@ -194,6 +217,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         };
 
         btnRow.AddArrangedSubview(_importBtn);
+        btnRow.AddArrangedSubview(copyBtn);
         btnRow.AddArrangedSubview(_launchBtn);
 
         _logView = new UITextView
@@ -253,8 +277,17 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         _launchBtn.Enabled = hasDll && xnbCount > 0;
         _launchBtn.Alpha = _launchBtn.Enabled ? 1.0f : 0.45f;
 
+        var sb = new System.Text.StringBuilder();
         if (File.Exists(HostLogger.LogPath))
-            _logView.Text = File.ReadAllText(HostLogger.LogPath);
+            sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
+        if (File.Exists(HostLogger.PrevLogPath))
+        {
+            sb.AppendLine("=== PREVIOUS RUN LOG (tail) ===");
+            var lines = File.ReadAllLines(HostLogger.PrevLogPath);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 60)))
+                sb.AppendLine(l);
+        }
+        _logView.Text = sb.ToString();
     }
 
     private void OpenZipPicker()
@@ -328,7 +361,10 @@ internal static class JitProbe
 
 internal static class HostLogger
 {
+    private static readonly object _lock = new();
+    private static StreamWriter? _writer;
     public static string LogPath { get; private set; } = string.Empty;
+    public static string PrevLogPath { get; private set; } = string.Empty;
 
     public static string DocumentsDir =>
         Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -340,16 +376,43 @@ internal static class HostLogger
         string errDir = Path.Combine(DocumentsDir, "ErrorLogs");
         Directory.CreateDirectory(errDir);
         LogPath = Path.Combine(errDir, "SMAPI-iOS-boot.txt");
-        File.WriteAllText(LogPath, $"=== StardewMobileHost v0.2.0 Boot ({DateTime.UtcNow:O}) ===\n");
+        PrevLogPath = Path.Combine(errDir, "SMAPI-iOS-prev.txt");
+
+        if (File.Exists(LogPath))
+        {
+            try { File.Copy(LogPath, PrevLogPath, overwrite: true); } catch { }
+        }
+
+        _writer = new StreamWriter(new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+        {
+            AutoFlush = true
+        };
+        _writer.WriteLine($"=== StardewMobileHost v0.2.5 Boot ({DateTime.UtcNow:O}) ===");
+
+        // Mirror Console.WriteLine / Console.Error from StardewValley directly into our log file
+        Console.SetOut(new MirrorWriter(_writer));
+        Console.SetError(new MirrorWriter(_writer));
     }
 
     public static void Log(string line)
     {
         string msg = $"[{DateTime.Now:HH:mm:ss}] {line}";
-        Console.WriteLine(msg);
-        if (!string.IsNullOrEmpty(LogPath))
+        lock (_lock)
         {
-            try { File.AppendAllText(LogPath, msg + "\n"); } catch { }
+            try { _writer?.WriteLine(msg); } catch { }
         }
+    }
+
+    private sealed class MirrorWriter : TextWriter
+    {
+        private readonly StreamWriter _file;
+        public MirrorWriter(StreamWriter file) => _file = file;
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+        public override void WriteLine(string? value)
+        {
+            if (value == null) return;
+            lock (_lock) { try { _file.WriteLine($"[CON] {value}"); } catch { } }
+        }
+        public override void Write(char value) { }
     }
 }

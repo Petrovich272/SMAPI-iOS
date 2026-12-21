@@ -27,8 +27,26 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
             () => new MobileTexture2DReader());
     }
 
+    private static int _loadedCount;
+
     protected override Texture2D Read(ContentReader reader, Texture2D? existingInstance)
     {
+        try
+        {
+            return ReadCore(reader, existingInstance);
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[MobileTexture2DReader] ERROR loading '{reader.AssetName}': {ex}");
+            throw;
+        }
+    }
+
+    private Texture2D ReadCore(ContentReader reader, Texture2D? existingInstance)
+    {
+        int idx = Interlocked.Increment(ref _loadedCount);
+        if (idx <= 5 || idx % 10 == 0)
+            HostLogger.Log($"[Tex #{idx}] Loading '{reader.AssetName}'...");
         var surfaceFormat = (SurfaceFormat)reader.ReadInt32();
         uint rawWidth = reader.ReadUInt32();
         uint rawHeight = reader.ReadUInt32();
