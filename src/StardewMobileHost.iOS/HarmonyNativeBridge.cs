@@ -121,6 +121,23 @@ internal static class HarmonyNativeBridge
         return method.MethodHandle.Value;
     }
 
+    public static bool TryDirectDetour(MethodBase original, MethodBase replacement)
+    {
+        if (!IsReady) return false;
+        IntPtr origPtr = GetMethodPointer(original);
+        IntPtr replPtr = GetMethodPointer(replacement);
+        if (origPtr == IntPtr.Zero || replPtr == IntPtr.Zero) return false;
+        lock (RootedReplacements)
+            RootedReplacements.Add(replacement);
+        int rc = NativeDetour(origPtr, replPtr);
+        if (rc != 0)
+        {
+            HostLogger.Log($"[HarmonyEngine] DirectDetour failed (rc={rc}) for {original.DeclaringType?.Name}.{original.Name}: {GetLastErrorString()}");
+            return false;
+        }
+        return true;
+    }
+
     private static void DetourMethod(MethodBase original, MethodBase replacement)
     {
         if (!IsReady)

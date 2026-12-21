@@ -62,9 +62,10 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.4.5, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
+            HostLogger.Log($"=== Starting Native Mobile StardewValley Boot Sequence (v0.5.0, Mode={(bootSmapi ? "SMAPI" : "Vanilla")}, Harmony={HarmonyNativeBridge.StatusSummary}) ===");
             // Ensure host native SkiaSharp assembly is loaded in Default ALC before SMAPI/mods resolve it
             _ = typeof(SkiaSharp.SKBitmap).Assembly;
+            XactMusicStreaming.Install();
 
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
@@ -208,7 +209,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
 
         var title = new UILabel
         {
-            Text = "StardewMobile iOS v0.4.5 — SMAPI + 0% JIT Harmony",
+            Text = "StardewMobile iOS v0.5.0 — SMAPI + Music + Mod Manager",
             TextColor = UIColor.White,
             Font = UIFont.BoldSystemFontOfSize(20),
             TextAlignment = UITextAlignment.Center
@@ -232,6 +233,13 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         _importBtn = MakeButton("Import .zip", UIColor.FromRGB(46, 108, 184));
         _importBtn.TouchUpInside += (_, _) => OpenZipPicker();
 
+        var modsBtn = MakeButton("Mods", UIColor.FromRGB(178, 132, 46));
+        modsBtn.TouchUpInside += (_, _) =>
+        {
+            var mgr = new ModManagerViewController(inGame: false, onChanged: RefreshStatus);
+            PresentViewController(mgr, true, null);
+        };
+
         var copyBtn = MakeButton("Copy Log", UIColor.FromRGB(92, 74, 138));
         copyBtn.TouchUpInside += (_, _) =>
         {
@@ -246,6 +254,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         _launchSmapiBtn.TouchUpInside += (_, _) => TriggerLaunch(useSmapi: true);
 
         btnRow.AddArrangedSubview(_importBtn);
+        btnRow.AddArrangedSubview(modsBtn);
         btnRow.AddArrangedSubview(copyBtn);
         btnRow.AddArrangedSubview(_launchVanillaBtn);
         btnRow.AddArrangedSubview(_launchSmapiBtn);
@@ -398,7 +407,7 @@ internal sealed class LauncherViewController : UIViewController, IUIDocumentPick
         });
     }
 
-    private static string ImportArchiveSmart(string zipPath, string zipName)
+    internal static string ImportArchiveSmart(string zipPath, string zipName)
     {
         using var archive = ZipFile.OpenRead(zipPath);
         var entries = archive.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
@@ -521,7 +530,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.4.5 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.5.0 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley & SMAPI directly into our log file
         Console.SetOut(new MirrorWriter(_writer));
