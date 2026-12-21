@@ -1,0 +1,68 @@
+name: Build StardewMobileHost iOS (PoC IPA)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack source archive
+        run: |
+          unzip -oq repo-src.zip -d work
+          ls -la work
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install .NET iOS workload
+        run: |
+          dotnet workload install ios --skip-manifest-update || dotnet workload install ios
+
+      - name: Run AndroidToIosRewriter & Shim unit tests
+        working-directory: work
+        run: |
+          dotnet test tests/StardewMobile.Tests/StardewMobile.Tests.csproj -c Release
+
+      - name: Restore & Build StardewMobileHost.iOS (ios-arm64 Release)
+        working-directory: work
+        run: |
+          dotnet build src/StardewMobileHost.iOS/StardewMobileHost.iOS.csproj \
+            -c Release \
+            -f net8.0-ios \
+            -r ios-arm64 \
+            -p:CodesignRequireProvisioningProfile=false \
+            -p:EnableCodeSigning=false
+
+      - name: Package unsigned .ipa
+        working-directory: work
+        run: |
+          APP_DIR=$(find src/StardewMobileHost.iOS/bin/Release/net8.0-ios/ios-arm64 -maxdepth 2 -name "*.app" -type d | head -n 1)
+          echo "Found .app bundle: $APP_DIR"
+          test -n "$APP_DIR"
+          mkdir -p out/Payload
+          cp -R "$APP_DIR" out/Payload/
+          rm -rf out/Payload/*.app/_CodeSignature
+          cd out
+          zip -qry ../../StardewMobileHost-PoC.ipa Payload
+          ls -lh ../../StardewMobileHost-PoC.ipa
+
+      - name: Upload StardewMobileHost-PoC.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StardewMobileHost-PoC-ipa
+          path: StardewMobileHost-PoC.ipa
+          retention-days: 30
