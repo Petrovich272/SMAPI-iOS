@@ -41,14 +41,21 @@ jobs:
           EOF
           dotnet --info
 
-      - name: Select newest Xcode
+      - name: Select Xcode 26.0 (matching Microsoft.iOS.Sdk 26.0)
         run: |
-          ls -d /Applications/Xcode*.app
-          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$LATEST_XCODE" ]; then LATEST_XCODE="/Applications/Xcode.app"; fi
-          echo "Selecting: $LATEST_XCODE"
-          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          for cand in /Applications/Xcode_26.0.1.app /Applications/Xcode_26.0.app /Applications/Xcode.app; do
+            if [ -d "$cand/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs" ] && [ -d "$cand/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" ]; then
+              echo "Selecting valid Xcode: $cand"
+              sudo xcode-select -s "$cand/Contents/Developer"
+              if xcrun --find clang; then
+                xcodebuild -version
+                exit 0
+              fi
+            fi
+          done
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild -version
+          xcrun --find clang
 
       - name: Install .NET iOS workload
         run: |
