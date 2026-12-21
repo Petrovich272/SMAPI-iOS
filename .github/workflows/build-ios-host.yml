@@ -13,15 +13,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack source archive
+      - name: Unpack source archive (if present)
         run: |
-          unzip -oq repo-src.zip -d work
-          ls -la work
+          if [ -f repo-src.zip ]; then
+            unzip -oq repo-src.zip -d work
+          else
+            mkdir -p work
+            cp -R src tests work/
+          fi
 
-      - name: Setup .NET 8 SDK
+      - name: Setup .NET 8 & .NET 10 SDKs
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Pin .NET 10 SDK via global.json
+        run: |
+          cat > global.json << 'EOF'
+          {
+            "sdk": {
+              "version": "10.0.100",
+              "rollForward": "latestFeature"
+            }
+          }
+          EOF
+          dotnet --info
 
       - name: Select Xcode
         run: |
@@ -30,27 +48,28 @@ jobs:
 
       - name: Install .NET iOS workload
         run: |
-          dotnet workload install ios --skip-manifest-update || dotnet workload install ios
+          dotnet workload install ios
 
       - name: Run AndroidToIosRewriter & Shim unit tests
         working-directory: work
         run: |
-          dotnet test tests/StardewMobile.Tests/StardewMobile.Tests.csproj -c Release
+          dotnet test tests/StardewMobile.Tests/StardewMobile.Tests.csproj -c Release -p:CheckEolWorkloads=false
 
       - name: Restore & Build StardewMobileHost.iOS (ios-arm64 Release)
         working-directory: work
         run: |
           dotnet build src/StardewMobileHost.iOS/StardewMobileHost.iOS.csproj \
             -c Release \
-            -f net8.0-ios \
+            -f net10.0-ios \
             -r ios-arm64 \
             -p:CodesignRequireProvisioningProfile=false \
-            -p:EnableCodeSigning=false
+            -p:EnableCodeSigning=false \
+            -p:CheckEolWorkloads=false
 
       - name: Package unsigned .ipa
         working-directory: work
         run: |
-          APP_DIR=$(find src/StardewMobileHost.iOS/bin/Release/net8.0-ios/ios-arm64 -maxdepth 2 -name "*.app" -type d | head -n 1)
+          APP_DIR=$(find src/StardewMobileHost.iOS/bin/Release/net10.0-ios/ios-arm64 -maxdepth 2 -name "*.app" -type d | head -n 1)
           echo "Found .app bundle: $APP_DIR"
           test -n "$APP_DIR"
           mkdir -p out/Payload
