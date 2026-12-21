@@ -57,7 +57,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.8) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.9) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -385,6 +385,13 @@ internal static class HostLogger
     {
         Directory.CreateDirectory(Path.Combine(DocumentsDir, "GameData", "Content"));
         Directory.CreateDirectory(Path.Combine(DocumentsDir, "Mods"));
+        Directory.CreateDirectory(Path.Combine(DocumentsDir, "Saves"));
+        Directory.CreateDirectory(Path.Combine(DocumentsDir, ".config"));
+        Directory.CreateDirectory(Path.Combine(DocumentsDir, ".config", "StardewValley", "Saves"));
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (!string.IsNullOrEmpty(appData)) Directory.CreateDirectory(appData);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrEmpty(localAppData)) Directory.CreateDirectory(localAppData);
         string errDir = Path.Combine(DocumentsDir, "ErrorLogs");
         Directory.CreateDirectory(errDir);
         LogPath = Path.Combine(errDir, "SMAPI-iOS-boot.txt");
@@ -399,7 +406,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.2.8 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.2.9 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley directly into our log file
         Console.SetOut(new MirrorWriter(_writer));
