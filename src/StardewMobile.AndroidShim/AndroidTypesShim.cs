@@ -881,6 +881,9 @@ namespace StardewMobile.AndroidShim
     /// </summary>
     public static class MonoGameCompatShim
     {
+        private sealed class ImageDims { public int W; public int H; }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ImageDims> _dims = new();
+
         public static float TextureTuckAmount = 0.001f;
         public static Action<object, EventHandler<EventArgs>>? OnAddExiting;
 
@@ -896,7 +899,27 @@ namespace StardewMobile.AndroidShim
         public static void RemoveExiting(object? game, EventHandler<EventArgs>? handler) { }
         public static void AddTextInput(object? window, Delegate? handler) { }
         public static void RemoveTextInput(object? window, Delegate? handler) { }
-        public static void SetImageSize(object? texture, int width, int height) { }
+
+        public static void SetImageSize(object? texture, int width, int height)
+        {
+            if (texture == null) return;
+            var d = _dims.GetOrCreateValue(texture);
+            d.W = width;
+            d.H = height;
+        }
+
+        public static bool TryGetImageSize(object? texture, out int width, out int height)
+        {
+            if (texture != null && _dims.TryGetValue(texture, out var d) && d.W > 0 && d.H > 0)
+            {
+                width = d.W;
+                height = d.H;
+                return true;
+            }
+            width = 0;
+            height = 0;
+            return false;
+        }
     }
 }
 

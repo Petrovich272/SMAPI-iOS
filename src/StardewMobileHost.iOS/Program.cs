@@ -54,11 +54,14 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.3) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.4) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
                 HostLogger.Log($"[UNOBSERVED TASK] {e.Exception}");
+
+            MobileTexture2DReader.Register();
+            HostLogger.Log("Registered MobileTexture2DReader for packed mobile XNB textures.");
 
             MonoGameCompatShim.OnAddExiting = (g, handler) =>
             {
