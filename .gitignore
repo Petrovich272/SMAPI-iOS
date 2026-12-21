@@ -1,0 +1,41 @@
+# Local iOS & Android game packages and extracted assets (NEVER commit copyrighted game files)
+*.ipa
+*.apk
+*.xapk
+*.apkm
+*.app/
+*.mobileprovision
+*.p12
+*.cer
+ipa-work/
+GameData/
+GameData.zip
+Releases/
+
+# Downloaded third-party CLI tools & local credentials
+tools/ipatool/
+tools/gh/
+
+# .NET / C# build outputs
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# Native / macOS / Xcode build outputs
+build/
+DerivedData/
+*.xcarchive
+*.dSYM/
+.DS_Store
+
+# Logs & scratch
+*.log
+__pycache__/
+*.pyc
+
+*.apks
+*.apk
+*.xapk
+*.apkm
