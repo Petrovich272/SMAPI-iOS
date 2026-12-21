@@ -206,7 +206,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
         View!.BackgroundColor = UIColor.SystemGroupedBackground;
 
         NavigationItem.LargeTitleDisplayMode = UINavigationItemLargeTitleDisplayMode.Never;
-        if (NavigationController == null || NavigationController.ViewControllers.Length <= 1)
+        if (NavigationController == null || (NavigationController.ViewControllers?.Length ?? 0) <= 1)
             NavigationItem.LeftBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Cancel, (_, _) => DismissOrPop());
         NavigationItem.RightBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Save, (_, _) => SaveConfig());
 
@@ -245,7 +245,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
         {
             BackgroundColor = UIColor.SecondarySystemGroupedBackground,
             TextColor = UIColor.Label,
-            Font = UIFont.MonospacedSystemFontOfSize(13, UIFontWeight.Regular),
+            Font = UIFont.FromName("Menlo", 13) ?? UIFont.SystemFontOfSize(13),
             AutocapitalizationType = UITextAutocapitalizationType.None,
             AutocorrectionType = UITextAutocorrectionType.No,
             SmartQuotesType = UITextSmartQuotesType.No,
@@ -293,7 +293,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
 
     private void DismissOrPop()
     {
-        if (NavigationController != null && NavigationController.ViewControllers.Length > 1)
+        if (NavigationController != null && (NavigationController.ViewControllers?.Length ?? 0) > 1)
             NavigationController.PopViewController(true);
         else
             DismissViewController(true, null);
@@ -515,7 +515,7 @@ internal sealed class LogViewerViewController : UIViewController
         View!.BackgroundColor = UIColor.SystemBackground;
 
         NavigationItem.RightBarButtonItem = new UIBarButtonItem(
-            UIImage.GetSystemImage("doc.on.doc"),
+            UIImage.GetSystemImage("doc.on.doc")!,
             UIBarButtonItemStyle.Plain,
             (_, _) =>
             {
@@ -530,7 +530,7 @@ internal sealed class LogViewerViewController : UIViewController
             Editable = false,
             BackgroundColor = UIColor.SystemBackground,
             TextColor = UIColor.Label,
-            Font = UIFont.MonospacedSystemFontOfSize(11, UIFontWeight.Regular),
+            Font = UIFont.FromName("Menlo", 11) ?? UIFont.SystemFontOfSize(11),
             Text = BuildLogText(),
             TextContainerInset = new UIEdgeInsets(12, 12, 12, 12),
             TranslatesAutoresizingMaskIntoConstraints = false

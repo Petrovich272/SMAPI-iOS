@@ -98,7 +98,7 @@ public class Program : UIApplicationDelegate
         UIView.Transition(Window, 0.25, UIViewAnimationOptions.TransitionCrossDissolve, () =>
         {
             Window.RootViewController = nav;
-        }, null);
+        }, () => { });
     }
 
     [ThreadStatic]
