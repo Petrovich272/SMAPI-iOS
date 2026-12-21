@@ -57,7 +57,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.7) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.8) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -83,6 +83,18 @@ public class Program : UIApplicationDelegate
             {
                 if (g is Game game)
                     game.Exiting += (s, _) => handler(s, EventArgs.Empty);
+            };
+            MonoGameCompatShim.OnAudioEngineUpdate = e =>
+            {
+                if (e is Microsoft.Xna.Framework.Audio.AudioEngine ae) ae.Update();
+            };
+            MonoGameCompatShim.OnCuePlay = c =>
+            {
+                if (c is Microsoft.Xna.Framework.Audio.Cue cue) cue.Play();
+            };
+            MonoGameCompatShim.OnSoundBankPlayCue = (sb, name) =>
+            {
+                if (sb is Microsoft.Xna.Framework.Audio.SoundBank bank) bank.PlayCue(name);
             };
 
             // Run TitleContainer static ctor first (so PlatformInit runs), then redirect Location -> Documents/GameData
@@ -387,7 +399,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.2.7 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.2.8 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley directly into our log file
         Console.SetOut(new MirrorWriter(_writer));

@@ -56,6 +56,16 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
         removeExiting.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
         removeExiting.Parameters.Add(new ParameterDefinition(ehType));
 
+        var safeAudioUpdate = new MethodReference("SafeAudioEngineUpdate", module.TypeSystem.Void, compatType);
+        safeAudioUpdate.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+
+        var safeCuePlay = new MethodReference("SafeCuePlay", module.TypeSystem.Void, compatType);
+        safeCuePlay.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+
+        var safePlayCue = new MethodReference("SafePlayCue", module.TypeSystem.Void, compatType);
+        safePlayCue.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+        safePlayCue.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
         int patched = 0;
 
         // 1. Fix AudioCategory ValueType vs ReferenceType mismatch (Stardew fork = class, MonoGame.iOS 3.8.2 = struct)
@@ -117,6 +127,24 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
                         {
                             ins.OpCode = OpCodes.Call;
                             ins.Operand = removeExiting;
+                            patched++;
+                        }
+                        else if (fn == "Microsoft.Xna.Framework.Audio.AudioEngine::Update")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = safeAudioUpdate;
+                            patched++;
+                        }
+                        else if (fn == "Microsoft.Xna.Framework.Audio.Cue::Play" && mr.Parameters.Count == 0)
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = safeCuePlay;
+                            patched++;
+                        }
+                        else if (fn == "Microsoft.Xna.Framework.Audio.SoundBank::PlayCue" && mr.Parameters.Count == 1)
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = safePlayCue;
                             patched++;
                         }
                         else if (fn == "Microsoft.Xna.Framework.Audio.AudioCategory::SetVolume" && ins.OpCode == OpCodes.Callvirt)

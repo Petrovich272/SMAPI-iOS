@@ -546,8 +546,10 @@ namespace Android.OS
 
         public static Java.IO.File GetExternalStoragePublicDirectory(string type)
         {
+            // Never report an old Android 1.4 "StardewValley" folder to migrate on iOS
+            if (string.Equals(type, "StardewValley", StringComparison.OrdinalIgnoreCase))
+                return new Java.IO.File(System.IO.Path.Combine(IosMobilePlatformBridge.GetDocumentsRoot(), "__no_android_migration__"));
             string path = System.IO.Path.Combine(IosMobilePlatformBridge.GetDocumentsRoot(), type ?? "Public");
-            Directory.CreateDirectory(path);
             return new Java.IO.File(path);
         }
     }
@@ -886,9 +888,30 @@ namespace StardewMobile.AndroidShim
 
         public static float TextureTuckAmount = 0.001f;
         public static Action<object, EventHandler<EventArgs>>? OnAddExiting;
+        public static Action<object>? OnAudioEngineUpdate;
+        public static Action<object>? OnCuePlay;
+        public static Action<object, string>? OnSoundBankPlayCue;
 
         public static Microsoft.Xna.Framework.AndroidGameActivity? GetActivity() =>
             Android.App.Activity.CurrentHost as Microsoft.Xna.Framework.AndroidGameActivity;
+
+        public static void SafeAudioEngineUpdate(object? engine)
+        {
+            if (engine == null) return;
+            try { OnAudioEngineUpdate?.Invoke(engine); } catch (NotImplementedException) { } catch { }
+        }
+
+        public static void SafeCuePlay(object? cue)
+        {
+            if (cue == null) return;
+            try { OnCuePlay?.Invoke(cue); } catch (NotImplementedException) { } catch { }
+        }
+
+        public static void SafePlayCue(object? soundBank, string? name)
+        {
+            if (soundBank == null || string.IsNullOrEmpty(name)) return;
+            try { OnSoundBankPlayCue?.Invoke(soundBank, name); } catch (NotImplementedException) { } catch { }
+        }
 
         public static void AddExiting(object? game, EventHandler<EventArgs>? handler)
         {
