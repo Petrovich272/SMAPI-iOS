@@ -61,8 +61,7 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
         var graphicsDevice = gdService.GraphicsDevice;
 
         int levelCountOutput = levelCount;
-        if (levelCount > 1 && !graphicsDevice.GraphicsCapabilities.SupportsNonPowerOfTwo &&
-            (!IsPowerOfTwo(width) || !IsPowerOfTwo(height)))
+        if (levelCount > 1 && (!IsPowerOfTwo(width) || !IsPowerOfTwo(height)))
         {
             levelCountOutput = 1;
         }
@@ -96,7 +95,7 @@ internal sealed class MobileTexture2DReader : ContentTypeReader<Texture2D>
 
     private static void RunOnMainThread(Action action)
     {
-        if (NSThread.IsMainThread)
+        if (NSThread.IsMain)
         {
             action();
             return;
