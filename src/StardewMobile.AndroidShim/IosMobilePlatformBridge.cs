@@ -16,8 +16,11 @@ public static class IosMobilePlatformBridge
     public static string GetModsDirectory() =>
         Path.Combine(GetDocumentsRoot(), "Mods");
 
-    public static string GetGameContentDirectory() =>
-        Path.Combine(GetDocumentsRoot(), "GameData", "Content");
+    /// <summary>
+    /// Must be RELATIVE ("Content") because MonoGame's TitleContainer.OpenStream rejects rooted paths.
+    /// The host redirects TitleContainer.Location to Documents/GameData at startup.
+    /// </summary>
+    public static string GetGameContentDirectory() => "Content";
 
     public static (int Width, int Height, float Scale) GetDisplayMetrics()
     {

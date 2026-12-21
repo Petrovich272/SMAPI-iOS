@@ -54,7 +54,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.1) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.2) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -65,6 +65,16 @@ public class Program : UIApplicationDelegate
                 if (g is Game game)
                     game.Exiting += (s, _) => handler(s, EventArgs.Empty);
             };
+
+            // Run TitleContainer static ctor first (so PlatformInit runs), then redirect Location -> Documents/GameData
+            System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(TitleContainer).TypeHandle);
+            var locField = typeof(TitleContainer).GetField("<Location>k__BackingField", BindingFlags.NonPublic | BindingFlags.Static);
+            var locProp = typeof(TitleContainer).GetProperty("Location", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            if (locProp?.SetMethod != null)
+                locProp.SetMethod.Invoke(null, new object[] { gameDataDir });
+            else
+                locField?.SetValue(null, gameDataDir);
+            HostLogger.Log($"TitleContainer.Location redirected -> {locProp?.GetValue(null)}");
 
             Directory.SetCurrentDirectory(gameDataDir);
             MobileGameLoadContext.EnsureRuntimeCompatPatches(gameDll, gameDataDir);
@@ -91,10 +101,10 @@ public class Program : UIApplicationDelegate
             var gamePtr = runnerType.GetField("gamePtr", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(runner);
             mainActivityType.GetField("_game1", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(mainActivity, gamePtr);
 
-            runner.Content.RootDirectory = contentDir;
+            runner.Content.RootDirectory = "Content";
             _runningGame = runner;
 
-            HostLogger.Log($"Calling GameRunner.Run() with Content.RootDirectory={contentDir}");
+            HostLogger.Log("Calling GameRunner.Run() with Content.RootDirectory=Content");
             runner.Run();
         }
         catch (Exception ex)
