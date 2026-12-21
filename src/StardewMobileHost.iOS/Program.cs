@@ -57,7 +57,7 @@ public class Program : UIApplicationDelegate
 
         try
         {
-            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.5) ===");
+            HostLogger.Log("=== Starting Native Mobile StardewValley Boot Sequence (v0.2.6) ===");
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 HostLogger.Log($"[UNHANDLED] {e.ExceptionObject}");
             TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -387,7 +387,7 @@ internal static class HostLogger
         {
             AutoFlush = true
         };
-        _writer.WriteLine($"=== StardewMobileHost v0.2.5 Boot ({DateTime.UtcNow:O}) ===");
+        _writer.WriteLine($"=== StardewMobileHost v0.2.6 Boot ({DateTime.UtcNow:O}) ===");
 
         // Mirror Console.WriteLine / Console.Error from StardewValley directly into our log file
         Console.SetOut(new MirrorWriter(_writer));

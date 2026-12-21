@@ -220,6 +220,59 @@ public static class AndroidAssemblyRewriter
             }
         }
 
+        // Fix AudioCategory ValueType vs ReferenceType mismatch (Stardew fork = class, MonoGame.iOS 3.8.2 = struct)
+        const string audioCatName = "Microsoft.Xna.Framework.Audio.AudioCategory";
+        void FixAudioCatType(TypeReference? tr)
+        {
+            if (tr != null && tr.FullName == audioCatName && !tr.IsValueType)
+            {
+                tr.IsValueType = true;
+                mgCompatPatches++;
+            }
+        }
+        foreach (var tr in module.GetTypeReferences()) FixAudioCatType(tr);
+        foreach (var mr in module.GetMemberReferences())
+        {
+            FixAudioCatType(mr.DeclaringType);
+            if (mr is MethodReference mref)
+            {
+                FixAudioCatType(mref.ReturnType);
+                foreach (var p in mref.Parameters) FixAudioCatType(p.ParameterType);
+            }
+            else if (mr is FieldReference fref) FixAudioCatType(fref.FieldType);
+        }
+        foreach (var t in module.GetTypes())
+        {
+            foreach (var f in t.Fields) FixAudioCatType(f.FieldType);
+            foreach (var m in t.Methods)
+            {
+                FixAudioCatType(m.ReturnType);
+                foreach (var p in m.Parameters) FixAudioCatType(p.ParameterType);
+                if (!m.HasBody) continue;
+                foreach (var v in m.Body.Variables) FixAudioCatType(v.VariableType);
+                var mil = m.Body.Instructions;
+                for (int i = 0; i < mil.Count; i++)
+                {
+                    if (mil[i].Operand is MethodReference mmr &&
+                        mmr.DeclaringType?.FullName == audioCatName &&
+                        mmr.Name == "SetVolume" &&
+                        mil[i].OpCode == OpCodes.Callvirt)
+                    {
+                        mil[i].OpCode = OpCodes.Call;
+                        for (int j = i - 1; j >= Math.Max(0, i - 4); j--)
+                        {
+                            if (mil[j].OpCode == OpCodes.Ldfld && mil[j].Operand is FieldReference fr && fr.FieldType.FullName == audioCatName)
+                            {
+                                mil[j].OpCode = OpCodes.Ldflda;
+                                break;
+                            }
+                        }
+                        mgCompatPatches++;
+                    }
+                }
+            }
+        }
+
         // Update TargetFrameworkAttribute if targeting android
         foreach (var attr in asm.CustomAttributes)
         {

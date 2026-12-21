@@ -57,15 +57,55 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
         removeExiting.Parameters.Add(new ParameterDefinition(ehType));
 
         int patched = 0;
+
+        // 1. Fix AudioCategory ValueType vs ReferenceType mismatch (Stardew fork = class, MonoGame.iOS 3.8.2 = struct)
+        const string audioCatName = "Microsoft.Xna.Framework.Audio.AudioCategory";
+        void FixAudioCatType(TypeReference? tr)
+        {
+            if (tr != null && tr.FullName == audioCatName && !tr.IsValueType)
+            {
+                tr.IsValueType = true;
+                patched++;
+            }
+        }
+
+        foreach (var tr in module.GetTypeReferences())
+            FixAudioCatType(tr);
+
+        foreach (var mr in module.GetMemberReferences())
+        {
+            FixAudioCatType(mr.DeclaringType);
+            if (mr is MethodReference mref)
+            {
+                FixAudioCatType(mref.ReturnType);
+                foreach (var p in mref.Parameters) FixAudioCatType(p.ParameterType);
+            }
+            else if (mr is FieldReference fref)
+            {
+                FixAudioCatType(fref.FieldType);
+            }
+        }
+
         foreach (var t in module.GetTypes())
         {
+            foreach (var f in t.Fields) FixAudioCatType(f.FieldType);
             foreach (var m in t.Methods)
             {
+                FixAudioCatType(m.ReturnType);
+                foreach (var p in m.Parameters) FixAudioCatType(p.ParameterType);
                 if (!m.HasBody) continue;
-                foreach (var ins in m.Body.Instructions)
+                foreach (var v in m.Body.Variables) FixAudioCatType(v.VariableType);
+
+                var il = m.Body.Instructions;
+                for (int i = 0; i < il.Count; i++)
                 {
+                    var ins = il[i];
                     if (ins.Operand is MethodReference mr)
                     {
+                        FixAudioCatType(mr.DeclaringType);
+                        FixAudioCatType(mr.ReturnType);
+                        foreach (var p in mr.Parameters) FixAudioCatType(p.ParameterType);
+
                         string fn = $"{mr.DeclaringType?.FullName}::{mr.Name}";
                         if (fn == "Microsoft.Xna.Framework.Game::add_Exiting")
                         {
@@ -79,6 +119,24 @@ internal sealed class MobileGameLoadContext : AssemblyLoadContext
                             ins.Operand = removeExiting;
                             patched++;
                         }
+                        else if (fn == "Microsoft.Xna.Framework.Audio.AudioCategory::SetVolume" && ins.OpCode == OpCodes.Callvirt)
+                        {
+                            // Calling method on struct AudioCategory requires ldflda + call (not ldfld + callvirt)
+                            ins.OpCode = OpCodes.Call;
+                            for (int j = i - 1; j >= Math.Max(0, i - 4); j--)
+                            {
+                                if (il[j].OpCode == OpCodes.Ldfld && il[j].Operand is FieldReference fr && fr.FieldType.FullName == audioCatName)
+                                {
+                                    il[j].OpCode = OpCodes.Ldflda;
+                                    break;
+                                }
+                            }
+                            patched++;
+                        }
+                    }
+                    else if (ins.Operand is FieldReference fr)
+                    {
+                        FixAudioCatType(fr.FieldType);
                     }
                 }
             }
