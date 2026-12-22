@@ -1,0 +1,485 @@
+﻿diff --git a/src/Directory.Packages.props b/src/Directory.Packages.props
+index f7e4e80..55ef774 100644
+--- a/src/Directory.Packages.props
++++ b/src/Directory.Packages.props
+@@ -43,7 +43,7 @@
+         <PackageVersion Include="StbImageWriteSharp" Version="1.16.7" />
+         <PackageVersion Include="TextCopy" Version="6.2.1" />
+         <PackageVersion Include="ThisAssembly.Constants" Version="2.0.10" />
+-        <PackageVersion Include="Lib.Harmony" Version="2.3.3" />
++        <PackageVersion Include="Lib.Harmony" Version="2.3.6" />
+         <PackageVersion Include="NVorbis" Version="0.10.5" />
+     </ItemGroup>
+ </Project>
+diff --git a/src/SMAPI/Android/Audio/AudioProxyMethods.cs b/src/SMAPI/Android/Audio/AudioProxyMethods.cs
+index ca9d190..343c1d6 100644
+--- a/src/SMAPI/Android/Audio/AudioProxyMethods.cs
++++ b/src/SMAPI/Android/Audio/AudioProxyMethods.cs
+@@ -9,7 +9,9 @@ using StardewValley.Audio;
+ namespace StardewModdingAPI.Android.Audio;
+ 
+ /// <summary>Rewrites the vanilla <see cref="ISoundBank"/> / <see cref="ICue"/> members that Android's game build lacks.</summary>
++#if !SMAPI_FOR_IOS
+ [HarmonyPatch]
++#endif
+ public static class AudioProxyMethods
+ {
+     private static readonly FieldInfo CategoriesField = AccessTools.Field(typeof(AudioEngine), "_categories");
+@@ -20,8 +22,10 @@ public static class AudioProxyMethods
+     internal static readonly MethodInfo GetCategoryIndexMethod =
+         AccessTools.Method(typeof(AudioProxyMethods), nameof(GetCategoryIndexCompat));
+ 
++#if !SMAPI_FOR_IOS
+     internal static readonly MethodInfo AddCueMethod =
+         AccessTools.Method(typeof(AudioProxyMethods), nameof(AddCueCompat));
++#endif
+ 
+     internal static readonly MethodInfo ExistsMethod =
+         AccessTools.Method(typeof(AudioProxyMethods), nameof(ExistsCompat));
+@@ -84,13 +88,14 @@ public static class AudioProxyMethods
+         return -1;
+     }
+ 
++#if !SMAPI_FOR_IOS
+     /// <summary>Add a cue to a sound bank, including wrappers that hide the bank.</summary>
+     public static void AddCueCompat(this ISoundBank bank, CueDefinition cue)
+     {
+         switch (bank)
+         {
+             case SoundBankWrapper wrapper:
+-                wrapper.GetSoundBank().AddCue(cue);
++                AccessTools.Method(typeof(SoundBank), "AddCue")?.Invoke(wrapper.GetSoundBank(), [cue]);
+                 break;
+ 
+             default:
+@@ -98,6 +103,7 @@ public static class AudioProxyMethods
+                 break;
+         }
+     }
++#endif
+ 
+     /// <summary>Get the wrapped sound bank.</summary>
+     public static SoundBank GetSoundBank(this SoundBankWrapper wrapper)
+@@ -111,7 +117,9 @@ public static class AudioProxyMethods
+         switch (bank)
+         {
+             case SoundBankWrapper wrapper:
+-                return wrapper.GetSoundBank().Exists(name);
++                var sb = wrapper.GetSoundBank();
++                var soundsDict = AccessTools.Field(typeof(SoundBank), "_sounds")?.GetValue(sb) as System.Collections.IDictionary;
++                return soundsDict != null && soundsDict.Contains(name);
+ 
+             case DummySoundBank:
+                 return true;
+diff --git a/src/SMAPI/Android/Bootstrap/AndroidBootstrap.cs b/src/SMAPI/Android/Bootstrap/AndroidBootstrap.cs
+index a1144c5..1a8e81f 100644
+--- a/src/SMAPI/Android/Bootstrap/AndroidBootstrap.cs
++++ b/src/SMAPI/Android/Bootstrap/AndroidBootstrap.cs
+@@ -1,4 +1,5 @@
+ using System;
++using System.Linq;
+ using HarmonyLib;
+ using StardewModdingAPI.Android.Backup;
+ using StardewModdingAPI.Android.Configuration;
+@@ -56,13 +57,15 @@ internal static class AndroidBootstrap
+         try
+         {
+             HarmonyInstance!.PatchAll();
+-            monitor.Log("Done harmony.PatchAll()");
++            monitor.Log($"Done harmony.PatchAll() — {HarmonyInstance.GetPatchedMethods().Count()} method(s) patched!");
+         }
+         catch (Exception ex)
+         {
+-            Console.WriteLine(ex);
+-            monitor.Log(ex.GetLogSummary(), LogLevel.Error);
++            Console.WriteLine($"[SMAPI-iOS] HarmonyInstance.PatchAll() error:\n{ex}");
++            monitor.Log($"[iOS] HarmonyInstance.PatchAll() error:\n{ex}", LogLevel.Warn);
++#if !SMAPI_FOR_IOS
+             throw;
++#endif
+         }
+     }
+ 
+@@ -84,13 +87,13 @@ internal static class AndroidBootstrap
+     /// <summary>Start the services and patches that must exist before <see cref="SCore"/> runs.</summary>
+     internal static void PatchGame()
+     {
+-        new SaveBackupService().Run();
++        try { new SaveBackupService().Run(); } catch (Exception ex) { Console.WriteLine($"[SMAPI-iOS] SaveBackupService skipped: {ex.Message}"); }
+ 
+         RegisterModFixes();
+         ApplyAttributePatches();
+         VectorTypeConverters.Register();
+-        FarmChooserPatcher.Register(HarmonyInstance!);
+-        LetterViewerMenuPatcher.Register(HarmonyInstance!);
++        try { FarmChooserPatcher.Register(HarmonyInstance!); } catch (Exception ex) { Console.WriteLine($"[SMAPI-iOS] FarmChooserPatcher skipped: {ex.Message}"); }
++        try { LetterViewerMenuPatcher.Register(HarmonyInstance!); } catch (Exception ex) { Console.WriteLine($"[SMAPI-iOS] LetterViewerMenuPatcher skipped: {ex.Message}"); }
+     }
+ 
+     /// <summary>Skip the game's emergency-save prompt, which the launcher can't display.</summary>
+diff --git a/src/SMAPI/Android/Loading/ContentLoadCoordinator.cs b/src/SMAPI/Android/Loading/ContentLoadCoordinator.cs
+index cdc5729..f0d8095 100644
+--- a/src/SMAPI/Android/Loading/ContentLoadCoordinator.cs
++++ b/src/SMAPI/Android/Loading/ContentLoadCoordinator.cs
+@@ -1,6 +1,8 @@
+ using System;
+ using HarmonyLib;
++#if !SMAPI_FOR_IOS
+ using StardewModdingAPI.Android.Audio;
++#endif
+ using StardewModdingAPI.Framework;
+ using StardewValley;
+ 
+@@ -77,7 +79,9 @@ internal static class ContentLoadCoordinator
+     {
+         State = ContentLoadState.Loading;
+ 
++#if !SMAPI_FOR_IOS
+         // use the Android-aware cue manager so OGG cues are decoded off the main thread
+         Game1.CueModification = new AndroidAudioCueManager();
++#endif
+     }
+ }
+diff --git a/src/SMAPI/Android/Rewriters/TextureDataRewriter.cs b/src/SMAPI/Android/Rewriters/TextureDataRewriter.cs
+index 71fed32..b014010 100644
+--- a/src/SMAPI/Android/Rewriters/TextureDataRewriter.cs
++++ b/src/SMAPI/Android/Rewriters/TextureDataRewriter.cs
+@@ -39,6 +39,10 @@ public static class TextureDataRewriter
+     /// <summary>Read texture data, cropping to the texture's logical size.</summary>
+     public static void GetDataCropped(this Texture2D texture, Color[] data)
+     {
++#if SMAPI_FOR_IOS
++        // iOS MobileTexture2DReader already crops padded mobile XNB textures to their logical dimensions on load.
++        texture.GetData(data);
++#else
+         try
+         {
+             if (texture.ActualWidth == texture.Width && texture.ActualHeight == texture.Height)
+@@ -58,6 +62,7 @@ public static class TextureDataRewriter
+         {
+             Console.WriteLine(ex);
+         }
++#endif
+     }
+ 
+     /// <summary>Copy a source pixel rectangle into a smaller destination buffer.</summary>
+@@ -98,6 +103,7 @@ public static class TextureDataRewriter
+         }
+     }
+ 
++#if !SMAPI_FOR_IOS
+     /// <summary>Copy from another texture while preserving the source's actual size.</summary>
+     [HarmonyPrefix]
+     [HarmonyPatch(typeof(Texture2D), nameof(Texture2D.CopyFromTexture))]
+@@ -132,4 +138,5 @@ public static class TextureDataRewriter
+         __result = pixels;
+         return false;
+     }
++#endif
+ }
+diff --git a/src/SMAPI/Android/Threading/GameThreadAffinity.cs b/src/SMAPI/Android/Threading/GameThreadAffinity.cs
+index 67aacb9..63340c5 100644
+--- a/src/SMAPI/Android/Threading/GameThreadAffinity.cs
++++ b/src/SMAPI/Android/Threading/GameThreadAffinity.cs
+@@ -15,9 +15,12 @@ namespace StardewModdingAPI.Android.Threading;
+ /// <c>Game.DoInitialize</c>/<c>Game.DoUpdate</c> keeps it in one place and covers every update
+ /// path (mod loader, content loader, and normal play) before any handler runs.
+ /// </remarks>
++#if !SMAPI_FOR_IOS
+ [HarmonyPatch]
++#endif
+ internal static class GameThreadAffinity
+ {
++#if !SMAPI_FOR_IOS
+     /// <summary>Bind the game thread before MonoGame initializes the game.</summary>
+     [HarmonyPrefix]
+     [HarmonyPatch(typeof(Game), "DoInitialize")]
+@@ -42,6 +45,7 @@ internal static class GameThreadAffinity
+         __result = MainThreadDispatcher.IsOnMainThread;
+         return false;
+     }
++#endif
+ 
+     private static void BindAndLog()
+     {
+diff --git a/src/SMAPI/Android/Threading/GameUpdateDispatcher.cs b/src/SMAPI/Android/Threading/GameUpdateDispatcher.cs
+index 2b2e20e..c410225 100644
+--- a/src/SMAPI/Android/Threading/GameUpdateDispatcher.cs
++++ b/src/SMAPI/Android/Threading/GameUpdateDispatcher.cs
+@@ -14,7 +14,9 @@ using StardewValley;
+ namespace StardewModdingAPI.Android.Threading;
+ 
+ /// <summary>Runs registered callbacks before the game's own update, and can skip that update.</summary>
++#if !SMAPI_FOR_IOS
+ [HarmonyPatch]
++#endif
+ internal static class GameUpdateDispatcher
+ {
+     /// <summary>A callback invoked once per game update.</summary>
+@@ -72,6 +74,7 @@ internal static class GameUpdateDispatcher
+         }
+     }
+ 
++#if !SMAPI_FOR_IOS
+     /// <summary>Clear accumulated frame time so a large stall doesn't make the game loop catch up in one burst.</summary>
+     /// <param name="gameTime">The current game timing state.</param>
+     [HarmonyPostfix]
+@@ -88,6 +91,7 @@ internal static class GameUpdateDispatcher
+             accumulatedElapsedTimeField.SetValue(game, accumulatedElapsedTime);
+         }
+     }
++#endif
+ 
+     // diagnostic helper kept for ad-hoc profiling; not called by default
+     private static readonly Stopwatch memoryLogTimer = Stopwatch.StartNew();
+diff --git a/src/SMAPI/Android/UI/VersionOverlay.cs b/src/SMAPI/Android/UI/VersionOverlay.cs
+index d426fa3..462f21c 100644
+--- a/src/SMAPI/Android/UI/VersionOverlay.cs
++++ b/src/SMAPI/Android/UI/VersionOverlay.cs
+@@ -129,10 +129,15 @@ internal static class VersionOverlay
+             lines = new List<string>();
+             lineHeight = font.MeasureString("AAA").Y;
+ 
++#if SMAPI_FOR_IOS
++            lines.Add($"SMAPI iOS: v{Constants.ApiVersion} (Mobile-Rehost)");
++            lines.Add($"Game: v{Constants.GameVersion}");
++#else
+             lines.Add($"SMAPI: v{Constants.ApiVersionForAndroid}-{AndroidBuildInfo.BuildCode}");
+             lines.Add($"Game: v{Constants.GameVersion}");
+             lines.Add("Discord: SMAPI Thailand & Global");
+             lines.Add("Github: NRTnarathip");
++#endif
+         }
+ 
+         var viewport = Game1.viewport;
+diff --git a/src/SMAPI/Constants.cs b/src/SMAPI/Constants.cs
+index 346219a..20023b7 100644
+--- a/src/SMAPI/Constants.cs
++++ b/src/SMAPI/Constants.cs
+@@ -286,7 +286,28 @@ public static partial class Constants
+     /// <param name="resolver">The assembly resolver.</param>
+     internal static void ConfigureAssemblyResolver(AssemblyDefinitionResolver resolver)
+     {
+-#if SMAPI_FOR_ANDROID
++#if SMAPI_FOR_IOS
++        // add search paths
++        resolver.TryAddSearchDirectory(Constants.GamePath);
++        resolver.TryAddSearchDirectory(Constants.InternalFilesPath);
++        string? mgDir = Path.GetDirectoryName(typeof(Microsoft.Xna.Framework.Vector2).Assembly.Location);
++        if (!string.IsNullOrEmpty(mgDir) && Directory.Exists(mgDir))
++            resolver.TryAddSearchDirectory(mgDir);
++
++        string svDllPath = typeof(Game1).Assembly.Location;
++        if (string.IsNullOrEmpty(svDllPath) || !File.Exists(svDllPath))
++        {
++            string mobilePath = Path.Combine(Constants.GamePath, "StardewValley.Mobile.iOS.dll");
++            svDllPath = File.Exists(mobilePath) ? mobilePath : Path.Combine(Constants.GamePath, "StardewValley.dll");
++        }
++        var svAsmLoaded = AssemblyDefinition.ReadAssembly(svDllPath, new ReaderParameters { InMemory = true });
++        resolver.AddWithExplicitNames(svAsmLoaded, ["StardewValley", "Stardew Valley", "Netcode"]);
++
++        string smapiPath = typeof(SGame).Assembly.Location;
++        if (!string.IsNullOrEmpty(smapiPath) && File.Exists(smapiPath))
++            resolver.Add(AssemblyDefinition.ReadAssembly(smapiPath, new ReaderParameters { InMemory = true }));
++        return;
++#elif SMAPI_FOR_ANDROID
+         // add search paths
+         resolver.TryAddSearchDirectory(Constants.GamePath);
+         string svDllPath = GamePath + "/StardewValley.dll";
+diff --git a/src/SMAPI/Framework/Logging/LogManager.cs b/src/SMAPI/Framework/Logging/LogManager.cs
+index c68f532..77ffd3f 100644
+--- a/src/SMAPI/Framework/Logging/LogManager.cs
++++ b/src/SMAPI/Framework/Logging/LogManager.cs
+@@ -132,9 +132,11 @@ internal class LogManager : IDisposable
+             .Add(new HelpCommand(commandManager), this.Monitor)
+             .Add(new HarmonySummaryCommand(), this.Monitor)
+ #if SMAPI_FOR_ANDROID
++#if !SMAPI_FOR_IOS
+             // Android: test commands to stream an .ogg through the custom vorbis pipeline.
+             .Add(new StardewModdingAPI.Android.Commands.PlayOggCommand(), this.Monitor)
+             .Add(new StardewModdingAPI.Android.Commands.StopOggCommand(), this.Monitor)
++#endif
+             // Android: inspect or clear the rewritten-assembly cache.
+             .Add(new StardewModdingAPI.Android.Commands.RewriteCacheCommand(), this.Monitor)
+             // Android: manage mods disabled in '.smapi/settings.json'.
+diff --git a/src/SMAPI/Framework/ModLoading/PlatformAssemblyMap.cs b/src/SMAPI/Framework/ModLoading/PlatformAssemblyMap.cs
+index 9775167..3641933 100644
+--- a/src/SMAPI/Framework/ModLoading/PlatformAssemblyMap.cs
++++ b/src/SMAPI/Framework/ModLoading/PlatformAssemblyMap.cs
+@@ -53,7 +53,26 @@ internal class PlatformAssemblyMap : IDisposable
+         this.Targets = targetAssemblies;
+         this.TargetReferences = this.Targets.ToDictionary(assembly => assembly, assembly => AssemblyNameReference.Parse(assembly.FullName));
+ 
+-#if SMAPI_FOR_ANDROID
++#if SMAPI_FOR_IOS
++        this.TargetModules = this.Targets.ToDictionary(
++            assembly => assembly,
++            assembly =>
++            {
++                string fqn = assembly.Modules.Single().FullyQualifiedName;
++                string fileName = Path.GetFileName(fqn);
++                string[] candidates =
++                [
++                    assembly.Location,
++                    fqn,
++                    Path.Combine(Constants.GamePath, fileName),
++                    Path.Combine(Constants.InternalFilesPath, fileName)
++                ];
++                string? found = candidates.FirstOrDefault(p => !string.IsNullOrEmpty(p) && File.Exists(p));
++                if (found is null)
++                    throw new FileNotFoundException($"[SMAPI-iOS] Could not locate target module for '{assembly.FullName}' (fqn='{fqn}', loc='{assembly.Location}').");
++                return ModuleDefinition.ReadModule(found, new ReaderParameters { InMemory = true });
++            });
++#elif SMAPI_FOR_ANDROID
+         //src code https://github.com/ZaneYork/SMAPI/blob/bfb0adb849310f6928f299f0f92d2eae3242da84/src/SMAPI/Framework/ModLoading/PlatformAssemblyMap.cs#L57
+         this.TargetModules = this.Targets.ToDictionary(
+             assembly => assembly,
+diff --git a/src/SMAPI/Framework/SCore.cs b/src/SMAPI/Framework/SCore.cs
+index 650be6b..cfefe50 100644
+--- a/src/SMAPI/Framework/SCore.cs
++++ b/src/SMAPI/Framework/SCore.cs
+@@ -304,7 +304,10 @@ internal partial class SCore : IDisposable
+ 
+             // fix Harmony for mods
+             if (this.Settings.FixHarmony)
+-                MiniMonoModHotfix.Apply();
++            {
++                try { MiniMonoModHotfix.Apply(); }
++                catch (Exception ex) { Console.WriteLine($"[SMAPI-iOS] MiniMonoModHotfix skipped: {ex.Message}"); }
++            }
+ 
+             // set window titles
+             this.UpdateWindowTitles();
+@@ -344,6 +347,10 @@ internal partial class SCore : IDisposable
+         catch (Exception ex)
+         {
+             Console.WriteLine("error try game.run(): " + ex);
++            this.Monitor.Log($"Game.Run() failed: {ex}", LogLevel.Error);
++#if SMAPI_FOR_IOS
++            throw;
++#endif
+         }
+ #else
+         try
+@@ -504,6 +511,8 @@ internal partial class SCore : IDisposable
+         ModLoadCoordinator.State = ModLoadCoordinator.ModLoadState.Starting;
+         ModLoadCoordinator.ShowLogOverlay();
+         Task.Run(() =>
++        {
++            try
+ #endif
+         // load mods
+         {
+@@ -581,6 +590,17 @@ internal partial class SCore : IDisposable
+         }
+ 
+ #if SMAPI_FOR_ANDROID
++            catch (Exception ex)
++            {
++                this.Monitor.Log($"[SMAPI-iOS] Background mod loading error:\n{ex}", LogLevel.Error);
++                Console.WriteLine($"[SMAPI-iOS] Background mod loading error: {ex}");
++            }
++            finally
++            {
++                if (ModLoadCoordinator.State == ModLoadCoordinator.ModLoadState.Starting)
++                    ModLoadCoordinator.State = ModLoadCoordinator.ModLoadState.AwaitingConfirmation;
++            }
++        }
+         // close task LoadMods
+         );
+ #endif
+@@ -2709,7 +2729,11 @@ internal partial class SCore : IDisposable
+         this.LogManager.WriteCrashLog();
+ 
+         this.ExitState = ExitState.Crash;
++#if SMAPI_FOR_IOS
++        Environment.Exit(1);
++#else
+         this.Game.Exit();
++#endif
+     }
+ 
+     /// <summary>Get the screen ID that should be logged to distinguish between players in split-screen mode, if any.</summary>
+diff --git a/src/SMAPI/Framework/SGameRunner.cs b/src/SMAPI/Framework/SGameRunner.cs
+index f85cf09..bced929 100644
+--- a/src/SMAPI/Framework/SGameRunner.cs
++++ b/src/SMAPI/Framework/SGameRunner.cs
+@@ -163,7 +163,11 @@ internal class SGameRunner : GameRunner
+     /// <param name="sender">The event sender.</param>
+     /// <param name="args">The event args.</param>
+     /// <remarks>This overrides the logic in <see cref="Game1.exitEvent"/> to let SMAPI clean up before exit.</remarks>
++#if SMAPI_FOR_IOS
++    protected override void OnExiting(object sender, ExitingEventArgs args)
++#else
+     protected override void OnExiting(object sender, EventArgs args)
++#endif
+     {
+         Console.WriteLine("On Exiting()");
+         this.OnGameExiting();
+diff --git a/src/SMAPI/Metadata/CoreAssetPropagator.cs b/src/SMAPI/Metadata/CoreAssetPropagator.cs
+index d810a95..ea7cd86 100644
+--- a/src/SMAPI/Metadata/CoreAssetPropagator.cs
++++ b/src/SMAPI/Metadata/CoreAssetPropagator.cs
+@@ -238,7 +238,16 @@ internal class CoreAssetPropagator
+                         break;
+ 
+                     Texture2D texture = contentManager.LoadLocalized<Texture2D>(name, currentLanguage, useCache: true);
++#if SMAPI_FOR_IOS
++                    if (texture.Width == newTexture.Value.Width && texture.Height == newTexture.Value.Height)
++                    {
++                        var pixels = new Color[texture.Width * texture.Height];
++                        newTexture.Value.GetData(pixels);
++                        texture.SetData(pixels);
++                    }
++#else
+                     texture.CopyFromTexture(newTexture.Value);
++#endif
+                     changed = true;
+                 }
+             }
+diff --git a/src/SMAPI/Metadata/InstructionMetadata.cs b/src/SMAPI/Metadata/InstructionMetadata.cs
+index 0417ee8..311ecb6 100644
+--- a/src/SMAPI/Metadata/InstructionMetadata.cs
++++ b/src/SMAPI/Metadata/InstructionMetadata.cs
+@@ -264,7 +264,9 @@ internal class InstructionMetadata
+                 .MapFacade<Sign, SignFacade>()
+                 .MapFacade<Slingshot, SlingshotFacade>()
+                 .MapFacade<SObject, ObjectFacade>()
++#if !SMAPI_FOR_IOS
+                 .MapFacade<SoundEffect, SoundEffectFacade>()
++#endif
+                 .MapFacade<SpriteText, SpriteTextFacade>()
+                 .MapFacade<Stats, Stats_160_Facade>()
+                 .MapFacade<Stats, Stats_1615_Facade>()
+@@ -343,10 +345,12 @@ internal class InstructionMetadata
+                     "System.Int32 StardewValley.Audio.IAudioEngine::GetCategoryIndex(System.String)",
+                    AudioProxyMethods.GetCategoryIndexMethod
+                 )
++#if !SMAPI_FOR_IOS
+                 .MapMethodByFullName(
+                     "System.Void StardewValley.ISoundBank::AddCue(Microsoft.Xna.Framework.Audio.CueDefinition)",
+                    AudioProxyMethods.AddCueMethod
+                 )
++#endif
+                 //ICue Volume Property
+                 .MapMethodByFullName(
+                     AudioProxyMethods.VolumeGetterFullName,
+diff --git a/src/SMAPI/Program.cs b/src/SMAPI/Program.cs
+index 8f7c7c0..3f541ea 100644
+--- a/src/SMAPI/Program.cs
++++ b/src/SMAPI/Program.cs
+@@ -114,7 +114,13 @@ internal class Program
+                     }
+                 }
+             }
+-#if SMAPI_FOR_ANDROID
++#if SMAPI_FOR_IOS
++            string gameDll = File.Exists(Path.Combine(EarlyConstants.GamePath, "StardewValley.Mobile.iOS.dll"))
++                ? Path.Combine(EarlyConstants.GamePath, "StardewValley.Mobile.iOS.dll")
++                : Path.Combine(EarlyConstants.GamePath, "StardewValley.dll");
++            Program.AssemblyPathsByName["Stardew Valley"] = gameDll;
++            Program.AssemblyPathsByName["StardewValley"] = gameDll;
++#elif SMAPI_FOR_ANDROID
+             //fix missing remap dll name pc to android
+             Program.AssemblyPathsByName["Stardew Valley"] = EarlyConstants.GamePath + "/StardewValley.dll";
+ #endif

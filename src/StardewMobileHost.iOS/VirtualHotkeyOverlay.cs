@@ -384,6 +384,11 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private const string CustomKeysPrefKey = "smapi_overlay_custom_keys_v6";
 
     private UIVisualEffectView _triggerPill = null!;
+    private UIVisualEffectView _loadingPill = null!;
+    private UIActivityIndicatorView _loadingSpinner = null!;
+    private NSTimer? _loadingPollTimer;
+    private FieldInfo? _gameModeField;
+    private bool _loadingPillShown;
     private UIView _panelContainer = null!;
     private UIVisualEffectView _panelBlur = null!;
     private UIView _headerBar = null!;
@@ -420,7 +425,100 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         View!.BackgroundColor = UIColor.Clear;
         LoadPrefs();
         BuildTriggerButton();
+        BuildLoadingPill();
         BuildFloatingPanel();
+        StartLoadingModeMonitor();
+    }
+
+    private void BuildLoadingPill()
+    {
+        _loadingPill = new UIVisualEffectView(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemMaterialDark))
+        {
+            ClipsToBounds = true,
+            Alpha = 0f,
+            Hidden = true,
+            UserInteractionEnabled = false,
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+        _loadingPill.Layer.CornerRadius = 18;
+        _loadingPill.Layer.BorderWidth = 0.5f;
+        _loadingPill.Layer.BorderColor = UIColor.FromWhiteAlpha(1f, 0.14f).CGColor;
+
+        _loadingSpinner = new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium)
+        {
+            Color = UIColor.FromWhiteAlpha(1f, 0.85f),
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+
+        var lbl = new UILabel
+        {
+            Text = L10n.T("Loading world…", "Загрузка мира…"),
+            TextColor = UIColor.FromWhiteAlpha(1f, 0.90f),
+            Font = UIFont.SystemFontOfSize(14, UIFontWeight.Medium),
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+
+        var stack = new UIStackView(new UIView[] { _loadingSpinner, lbl })
+        {
+            Axis = UILayoutConstraintAxis.Horizontal,
+            Spacing = 9,
+            Alignment = UIStackViewAlignment.Center,
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+
+        _loadingPill.ContentView.AddSubview(stack);
+        View!.AddSubview(_loadingPill);
+
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            _loadingPill.CenterXAnchor.ConstraintEqualTo(View.CenterXAnchor),
+            _loadingPill.BottomAnchor.ConstraintEqualTo(View.SafeAreaLayoutGuide.BottomAnchor, -24),
+            _loadingPill.HeightAnchor.ConstraintEqualTo(36),
+
+            stack.LeadingAnchor.ConstraintEqualTo(_loadingPill.ContentView.LeadingAnchor, 14),
+            stack.TrailingAnchor.ConstraintEqualTo(_loadingPill.ContentView.TrailingAnchor, -16),
+            stack.CenterYAnchor.ConstraintEqualTo(_loadingPill.ContentView.CenterYAnchor)
+        });
+    }
+
+    private void StartLoadingModeMonitor()
+    {
+        _loadingPollTimer = NSTimer.CreateRepeatingScheduledTimer(0.45, _ =>
+        {
+            try
+            {
+                if (_gameModeField == null)
+                {
+                    var sdvAsm = AssemblyLoadContext.Default.Assemblies.FirstOrDefault(a =>
+                        string.Equals(a.GetName().Name, "StardewValley", StringComparison.OrdinalIgnoreCase));
+                    var g1 = sdvAsm?.GetType("StardewValley.Game1", throwOnError: false);
+                    _gameModeField = g1?.GetField("gameMode", BindingFlags.Public | BindingFlags.Static);
+                }
+
+                bool isLoading = _gameModeField?.GetValue(null) is byte mode && mode == 6;
+                if (isLoading == _loadingPillShown) return;
+
+                _loadingPillShown = isLoading;
+                if (isLoading)
+                {
+                    _loadingSpinner.StartAnimating();
+                    _loadingPill.Hidden = false;
+                    UIView.Animate(0.20, () => _loadingPill.Alpha = 1f);
+                }
+                else
+                {
+                    UIView.Animate(0.18, () => _loadingPill.Alpha = 0f, () =>
+                    {
+                        if (!_loadingPillShown)
+                        {
+                            _loadingPill.Hidden = true;
+                            _loadingSpinner.StopAnimating();
+                        }
+                    });
+                }
+            }
+            catch { }
+        });
     }
 
     private void LoadPrefs()

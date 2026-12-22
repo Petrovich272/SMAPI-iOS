@@ -1,0 +1,102 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>StardewModdingAPI</AssemblyName>
+    <RootNamespace>StardewModdingAPI</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);SMAPI_FOR_ANDROID;SMAPI_FOR_IOS</DefineConstants>
+    <Version>4.5.2</Version>
+    <Product>SMAPI</Product>
+    <NoWarn>$(NoWarn);CS0436;CA1416;CS0809;NU1701;CS8632;CS0618</NoWarn>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <Target Name="GenerateAndroidBuildInfo" BeforeTargets="CoreCompile">
+    <WriteLinesToFile
+      File="$(IntermediateOutputPath)AndroidBuildInfo.g.cs"
+      Lines="namespace StardewModdingAPI.Android { internal static class GeneratedAndroidBuildInfo { public const string BuildCode = &quot;1&quot;%3B public const string BuildType = &quot;iOS&quot;%3B } }"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)AndroidBuildInfo.g.cs" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="DeepCloner" />
+    <PackageReference Include="Lib.Harmony" />
+    <PackageReference Include="Mono.Cecil" />
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="NVorbis" />
+    <PackageReference Include="Pathoschild.Http.FluentClient" />
+    <PackageReference Include="Pintail" />
+    <PackageReference Include="Platonymous.TMXTile" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="StbImageWriteSharp" />
+    <PackageReference Include="System.Reflection.Emit" />
+    <PackageReference Include="TextCopy" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="c:\Users\Peter\Documents\Stardew\src\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
+    <ProjectReference Include="..\SMAPI.Toolkit.CoreInterfaces\SMAPI.Toolkit.CoreInterfaces.csproj" />
+    <ProjectReference Include="..\SMAPI.Toolkit\SMAPI.Toolkit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="BmFont">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\refs8\BmFont.dll</HintPath>
+    </Reference>
+    <Reference Include="Lidgren.Network">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\refs8\Lidgren.Network.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoGame.Framework">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\mg382\MonoGame.Framework.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.Backports">
+      <HintPath>..\MonoMod\MonoMod.Backports.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.Core">
+      <HintPath>..\MonoMod\MonoMod.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.Iced">
+      <HintPath>..\MonoMod\MonoMod.Iced.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.ILHelpers">
+      <HintPath>..\MonoMod\MonoMod.ILHelpers.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>..\MonoMod\MonoMod.RuntimeDetour.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.Utils">
+      <HintPath>..\MonoMod\MonoMod.Utils.dll</HintPath>
+    </Reference>
+    <Reference Include="StardewValley">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\refs8\StardewValley.dll</HintPath>
+    </Reference>
+    <Reference Include="StardewValley.GameData">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\refs8\StardewValley.GameData.dll</HintPath>
+    </Reference>
+    <Reference Include="xTile">
+      <HintPath>C:\Users\Peter\.gemini\antigravity\brain\2a26f398-d58c-44a7-a248-f7b8e4b50cc9\scratch\refs8\xTile.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Android\Audio\**\*.cs" />
+    <Compile Include="Android\Audio\AudioProxyMethods.cs" />
+    <Compile Remove="Android\Commands\PlayOggCommand.cs" />
+    <Compile Remove="Android\Commands\StopOggCommand.cs" />
+    <Compile Remove="Android\Threading\FullscreenUiThreadPatch.cs" />
+    <Compile Remove="Android\Threading\SystemUiThreadPatch.cs" />
+    <Compile Remove="Framework\ModLoading\Rewriters\StardewValley_1_6\SoundEffectFacade.cs" />
+    <Compile Include="..\SMAPI.Toolkit\Framework\LowLevelEnvironmentUtility.cs" Link="Framework\Utilities\LowLevelEnvironmentUtility.cs" />
+    <EmbeddedResource Include="Icon.bmp" LogicalName="Icon.bmp" />
+  </ItemGroup>
+
+  <Import Project="..\SMAPI.Internal\SMAPI.Internal.projitems" Label="Shared" />
+</Project>

@@ -1,9 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using Foundation;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Audio;
-using UIKit;
 
 namespace StardewMobileHost.iOS;
 
@@ -18,10 +16,7 @@ internal static class XactMusicStreaming
     private static readonly object CacheLock = new();
     private static readonly LinkedList<CacheEntry> LruCache = new();
     private static readonly List<CacheEntry> PendingDispose = new();
-    private static readonly List<SoundEffectInstance> PausedForBackground = new();
-    private const int MaxCachedTracks = 3;
-    private static NSObject? _resignObs;
-    private static NSObject? _activeObs;
+    private const int MaxCachedTracks = 4;
 
     private static FieldInfo? _fStreaming;
     private static FieldInfo? _fSounds;
@@ -98,7 +93,6 @@ internal static class XactMusicStreaming
             if (HarmonyNativeBridge.TryDirectDetour(origMethod, replMethod))
             {
                 _installed = true;
-                RegisterLifecycleObservers();
                 HostLogger.Log("[XactMusic] Detoured WaveBank.GetSoundEffectInstance -> on-demand MS-ADPCM Music.xwb streaming ACTIVE!");
             }
             else
@@ -142,6 +136,8 @@ internal static class XactMusicStreaming
                 {
                     LruCache.Remove(node);
                     LruCache.AddFirst(node);
+                    // Prevent overlapping duplicate instances of the exact same track
+                    StopAndDisposeInstanceQuietly(node.Value.LastInstance);
                     var inst = node.Value.Effect.CreateInstance();
                     _fIsXAct?.SetValue(inst, true);
                     if (IsMuted) inst.Volume = 0f;
@@ -266,47 +262,19 @@ internal static class XactMusicStreaming
         }
     }
 
-    private static void RegisterLifecycleObservers()
+    private static void StopAndDisposeInstanceQuietly(SoundEffectInstance? inst)
     {
-        UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        if (inst == null) return;
+        try
         {
-            if (_resignObs != null) return;
-            _resignObs = UIApplication.Notifications.ObserveWillResignActive((_, _) =>
+            if (!inst.IsDisposed)
             {
-                lock (CacheLock)
-                {
-                    PausedForBackground.Clear();
-                    foreach (var entry in LruCache)
-                    {
-                        try
-                        {
-                            if (entry.LastInstance != null && !entry.LastInstance.IsDisposed && entry.LastInstance.State == SoundState.Playing)
-                            {
-                                entry.LastInstance.Pause();
-                                PausedForBackground.Add(entry.LastInstance);
-                            }
-                        }
-                        catch { }
-                    }
-                }
-            });
-            _activeObs = UIApplication.Notifications.ObserveDidBecomeActive((_, _) =>
-            {
-                lock (CacheLock)
-                {
-                    foreach (var inst in PausedForBackground)
-                    {
-                        try
-                        {
-                            if (!inst.IsDisposed && inst.State == SoundState.Paused)
-                                inst.Resume();
-                        }
-                        catch { }
-                    }
-                    PausedForBackground.Clear();
-                }
-            });
-        });
+                if (inst.State != SoundState.Stopped)
+                    inst.Stop(immediate: true);
+                inst.Dispose();
+            }
+        }
+        catch { }
     }
 
     public static void ToggleMute()
@@ -315,6 +283,15 @@ internal static class XactMusicStreaming
         lock (CacheLock)
         {
             foreach (var entry in LruCache)
+            {
+                try
+                {
+                    if (entry.LastInstance != null && !entry.LastInstance.IsDisposed)
+                        entry.LastInstance.Volume = IsMuted ? 0f : 1f;
+                }
+                catch { }
+            }
+            foreach (var entry in PendingDispose)
             {
                 try
                 {
