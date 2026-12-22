@@ -35,6 +35,7 @@
   <ItemGroup>
     <ProjectReference Include="..\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
     <BundleResource Include="Resources\SMAPI-iOS.zip" />
+    <ImageAsset Include="Assets.xcassets\**\*" Visible="false" />
   </ItemGroup>
 
   <!-- Compile native 0% JIT Mono 10 Interpreter Harmony Engine into a static archive linked into the iOS host -->
