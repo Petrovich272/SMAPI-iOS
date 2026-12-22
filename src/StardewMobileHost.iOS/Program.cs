@@ -16,7 +16,7 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.7.5";
+    internal const string HostVersion = "0.7.6";
     internal const string BundledSmapiVersion = "4.5.2-ios.6";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 

@@ -7,12 +7,16 @@
 // (zero hardcoded Mach-O virtual addresses).
 // ============================================================================
 #import <Foundation/Foundation.h>
+#import <fcntl.h>
 #import <os/lock.h>
 #import <stdint.h>
 #import <string.h>
 #import <stdio.h>
+#import <unistd.h>
 
 // ---- Direct libmonosgen-2.0.a (.NET 10.0.0 ios-arm64) runtime symbols ----
+typedef void (*SmapiMonoLogCallback)(const char *log_domain, const char *log_level, const char *message, int32_t fatal, void *user_data);
+extern void mono_trace_set_log_handler(SmapiMonoLogCallback callback, void *user_data);
 extern int mono_interp_opt;
 extern void *mono_interp_get_imethod(void *mono_method);
 extern void mono_interp_transform_method(void *imethod, void *context, void *mono_error);
@@ -82,6 +86,39 @@ static volatile int32_t gActiveCount = 0;
 static volatile int32_t gEarlyOptBefore = 0;
 static volatile int32_t gEarlyOptAfter = 0;
 static char gLastError[512] = {0};
+static char gLogPath[1024] = {0};
+
+static void appendNativeLog(const char *line) {
+    if (!gLogPath[0] || !line) return;
+    int fd = open(gLogPath, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd >= 0) {
+        (void)write(fd, line, strlen(line));
+        (void)write(fd, "\n", 1);
+        close(fd);
+    }
+}
+
+static void smapiMonoLogCallback(const char *log_domain, const char *log_level, const char *message, int32_t fatal, void *user_data) {
+    (void)user_data;
+    if (!fatal && log_level && strcmp(log_level, "error") != 0 && strcmp(log_level, "critical") != 0)
+        return;
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "[MONO-%s%s] (%s) %s",
+             log_level ? log_level : "log",
+             fatal ? "/FATAL" : "",
+             log_domain ? log_domain : "mono",
+             message ? message : "(null)");
+    appendNativeLog(buf);
+}
+
+__attribute__((used, visibility("default")))
+void smapi_ios_harmony_set_log_path(const char *path) {
+    if (path && path[0]) {
+        strncpy(gLogPath, path, sizeof(gLogPath) - 1);
+        gLogPath[sizeof(gLogPath) - 1] = '\0';
+        mono_trace_set_log_handler(smapiMonoLogCallback, NULL);
+    }
+}
 
 static dispatch_semaphore_t smapiDetourSem(void) {
     static dispatch_once_t onceToken;
@@ -269,6 +306,16 @@ int smapi_ios_harmony_detour(void *orig_method, void *repl_method) {
     void *repl_im = mono_interp_get_imethod(repl_method);
     int preErr = 0;
 
+    if (gActiveCount >= 36) {
+        char tb[256];
+        snprintf(tb, sizeof(tb), "[H-TRACE] get_imethod orig=%p repl=%p origT=%d replT=%d codeType=%d",
+                 orig_im, repl_im,
+                 orig_im ? rdI32(orig_im, SMAPI_IM_OFF_TRANSFORMED) : -1,
+                 repl_im ? rdI32(repl_im, SMAPI_IM_OFF_TRANSFORMED) : -1,
+                 orig_im ? rdI32(orig_im, SMAPI_IM_OFF_CODE_TYPE) : -1);
+        appendNativeLog(tb);
+    }
+
     if (!orig_im || !repl_im || orig_im == repl_im) {
         snprintf(gLastError, sizeof(gLastError), "mono_interp_get_imethod returned NULL or identical imethod");
         preErr = -1;
@@ -292,10 +339,17 @@ int smapi_ios_harmony_detour(void *orig_method, void *repl_method) {
                      "Signature mismatch: orig(params=%u,this=%u) vs repl(params=%u,this=%u)",
                      origParams, origThis, replParams, replThis);
             preErr = -5;
-        } else if (ensureTransformedGcUnsafe(repl_im, "repl") != 0) {
-            preErr = -4;
-        } else if (!alreadyActive && ensureTransformedGcUnsafe(orig_im, "orig") != 0) {
-            preErr = -4;
+        } else {
+            if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transform repl...");
+            if (ensureTransformedGcUnsafe(repl_im, "repl") != 0) {
+                preErr = -4;
+            } else {
+                if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transform orig...");
+                if (!alreadyActive && ensureTransformedGcUnsafe(orig_im, "orig") != 0) {
+                    preErr = -4;
+                }
+            }
+            if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transforms done.");
         }
     }
 

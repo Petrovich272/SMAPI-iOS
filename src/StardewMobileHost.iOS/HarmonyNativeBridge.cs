@@ -37,6 +37,9 @@ internal static class HarmonyNativeBridge
     [DllImport("__Internal", EntryPoint = "smapi_ios_harmony_allow_field")]
     private static extern void NativeAllowField(IntPtr monoField);
 
+    [DllImport("__Internal", EntryPoint = "smapi_ios_harmony_set_log_path")]
+    private static extern void NativeSetLogPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
     private static readonly FieldInfo? DynamicMethodHandleField =
         typeof(DynamicMethod).GetField("_mhandle", BindingFlags.Instance | BindingFlags.NonPublic)
         ?? typeof(DynamicMethod).GetField("mhandle", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -59,6 +62,9 @@ internal static class HarmonyNativeBridge
             Environment.SetEnvironmentVariable("MONOMOD_DMDType", "cecil");
             Environment.SetEnvironmentVariable("MONOMOD_DMD_TYPE", "cecil");
             AppContext.SetData("MonoMod.DMDType", "cecil");
+
+            if (!string.IsNullOrEmpty(HostLogger.LogPath))
+                NativeSetLogPath(HostLogger.LogPath);
 
             int curOpt = NativeGetInterpOpt(out int beforeOpt, out int afterOpt);
             HostLogger.Log($"[HarmonyEngine] Native 0% JIT engine loaded (interp_opt: 0x{beforeOpt:X} -> 0x{afterOpt:X}, cur=0x{curOpt:X})");
