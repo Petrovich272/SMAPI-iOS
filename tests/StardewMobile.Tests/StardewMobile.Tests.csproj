@@ -16,5 +16,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AndroidToIosRewriter\AndroidToIosRewriter.csproj" />
     <ProjectReference Include="..\..\src\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
+    <Compile Include="..\..\src\StardewMobileHost.iOS\AndroidApkImporter.cs" Link="AndroidApkImporter.cs" />
   </ItemGroup>
 </Project>

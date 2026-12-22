@@ -102,4 +102,45 @@ public class AndroidRewriterTests
 
         asm.Write(path);
     }
+
+    [Fact]
+    public void Lz4Decompressor_DecodesLiteralsAndBackReferences()
+    {
+        // Token 0x52: 5 literal bytes "ABCDE", then offset=5, matchLen=2+4=6 -> "ABCDEA"
+        byte[] compressed = { 0x52, (byte)'A', (byte)'B', (byte)'C', (byte)'D', (byte)'E', 0x05, 0x00 };
+        byte[] decoded = StardewMobileHost.iOS.AndroidApkImporter.Lz4DecompressBlock(compressed, 11);
+        Assert.Equal("ABCDEABCDEA", System.Text.Encoding.ASCII.GetString(decoded));
+    }
+
+    [Fact]
+    public void RealApksImport_WhenLocalApksExists_ProducesValidGameData()
+    {
+        // Locate local .apks in repo root (only present on dev machine, skipped on CI)
+        string? dir = AppContext.BaseDirectory;
+        string? apks = null;
+        while (dir != null)
+        {
+            var found = Directory.GetFiles(dir, "*.apks").FirstOrDefault();
+            if (found != null) { apks = found; break; }
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+        if (apks == null) return;
+
+        string outDir = Path.Combine(Path.GetTempPath(), "sdv_apks_e2e_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var res = StardewMobileHost.iOS.AndroidApkImporter.ImportFromApkOrBundle(apks, outDir);
+            Assert.True(res.ContentFilesExtracted >= 3500, $"Expected >=3500 content files, got {res.ContentFilesExtracted}");
+            Assert.Equal(7, res.CompanionDllsExtracted);
+            Assert.True(res.RewrittenAssemblyRefs >= 1);
+            Assert.True(res.MonoGameCompatPatches >= 10);
+            Assert.True(File.Exists(res.OutputGameDllPath));
+            Assert.True(File.Exists(Path.Combine(outDir, "Content", "XACT", "music.xwb")));
+            Assert.True(File.Exists(Path.Combine(outDir, "StardewValley.GameData.dll")));
+        }
+        finally
+        {
+            try { if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true); } catch { }
+        }
+    }
 }

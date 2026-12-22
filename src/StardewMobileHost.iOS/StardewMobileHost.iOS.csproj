@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationTitle>StardewMobile</ApplicationTitle>
     <ApplicationId>com.stardewmobile.ios.smapi</ApplicationId>
-    <ApplicationVersion>8</ApplicationVersion>
-    <ApplicationDisplayVersion>0.6.1</ApplicationDisplayVersion>
+    <ApplicationVersion>9</ApplicationVersion>
+    <ApplicationDisplayVersion>0.7.0</ApplicationDisplayVersion>
 
     <!-- Hybrid 0% JIT Mono Interpreter: keeps BCL AOT-fast while allowing dynamic IL / SMAPI / Mods -->
     <UseInterpreter>true</UseInterpreter>
@@ -32,6 +32,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
+    <BundleResource Include="Resources\SMAPI-iOS.zip" />
   </ItemGroup>
 
   <!-- Compile native 0% JIT Mono 10 Interpreter Harmony Engine into a static archive linked into the iOS host -->

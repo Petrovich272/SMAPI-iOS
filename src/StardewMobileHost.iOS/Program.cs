@@ -14,7 +14,8 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.6.1";
+    internal const string HostVersion = "0.7.0";
+    internal const string BundledSmapiVersion = "4.5.2-ios.4";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 
     public override UIWindow? Window { get; set; }
@@ -35,6 +36,7 @@ public class Program : UIApplicationDelegate
         HostLogger.Log($"Runtime  : {RuntimeInformation.FrameworkDescription} ({RuntimeInformation.ProcessArchitecture})");
         HostLogger.Log($"JIT Mode : {(jit ? "ARM64 JIT (CS_DEBUGGED=1)" : "0% JIT (Mono Interpreter)")} [rc={rc}, flags=0x{flags:X8}]");
         HarmonyNativeBridge.InitializeAndSelfTest();
+        EnsureBundledSmapiInstalled();
 
         Window = new UIWindow(UIScreen.MainScreen.Bounds);
 
@@ -52,6 +54,51 @@ public class Program : UIApplicationDelegate
 
         Window.MakeKeyAndVisible();
         return true;
+    }
+
+    internal static void EnsureBundledSmapiInstalled()
+    {
+        try
+        {
+            string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
+            string smapiDll = Path.Combine(gameDataDir, "StardewModdingAPI.dll");
+            string markerPath = Path.Combine(gameDataDir, "smapi-internal", ".smapi-bundle-version");
+
+            if (File.Exists(smapiDll) && File.Exists(markerPath) &&
+                string.Equals(File.ReadAllText(markerPath).Trim(), BundledSmapiVersion, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            string? bundleZip = NSBundle.MainBundle.PathForResource("SMAPI-iOS", "zip")
+                ?? NSBundle.MainBundle.PathForResource("Resources/SMAPI-iOS", "zip");
+            if (string.IsNullOrEmpty(bundleZip) || !File.Exists(bundleZip))
+            {
+                HostLogger.Log("[SMAPI] Bundled SMAPI-iOS.zip resource not found in app bundle.");
+                return;
+            }
+
+            Directory.CreateDirectory(gameDataDir);
+            using (var archive = ZipFile.OpenRead(bundleZip))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+                    if (string.IsNullOrEmpty(norm) || norm.EndsWith('/')) continue;
+                    string destPath = Path.Combine(gameDataDir, norm);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                    entry.ExtractToFile(destPath, overwrite: true);
+                }
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
+            File.WriteAllText(markerPath, BundledSmapiVersion);
+            HostLogger.Log($"[SMAPI] Auto-installed bundled SMAPI {BundledSmapiVersion} into Documents/GameData/.");
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[SMAPI] EnsureBundledSmapiInstalled error: {ex.Message}");
+        }
     }
 
     internal static bool GetAutoLaunchEnabled()
@@ -447,7 +494,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         {
             return IsFullyReady
                 ? "При включённом автозапуске игра открывается сразу. Чтобы вернуться в это меню, нажмите «Моды и настройки» на экране запуска."
-                : "Импортируйте GameData.zip и SMAPI-iOS.zip. После настройки это окно будет открываться только по запросу.";
+                : "Выберите Android-файл Stardew Valley (.apk / .apks / .xapk) — приложение само распакует игру и настроит SMAPI прямо на iPhone.";
         }
         if (section == 1)
         {
@@ -480,15 +527,15 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     cell.AccessoryView = null;
                     cell.ImageView.Image = UIImage.GetSystemImage(ok ? "checkmark.circle.fill" : "circle");
                     cell.ImageView.TintColor = ok ? UIColor.SystemGreen : UIColor.TertiaryLabel;
-                    cell.TextLabel.Text = row == 0 ? "Файлы игры (GameData)" : "Модлоудер (SMAPI)";
+                    cell.TextLabel.Text = row == 0 ? "Файлы игры (.apk / .apks)" : "Модлоудер (SMAPI 4.5.2)";
                     cell.TextLabel.TextColor = UIColor.Label;
-                    cell.DetailTextLabel.Text = ok ? "Установлено" : "Не найдено";
+                    cell.DetailTextLabel.Text = ok ? (row == 1 ? "Встроен" : "Установлено") : "Не выбрано";
                     cell.DetailTextLabel.TextColor = ok ? UIColor.SecondaryLabel : UIColor.SystemOrange;
                     return cell;
                 }
                 else
                 {
-                    return MakeActionCell(tableView, "Импортировать .zip", "square.and.arrow.down", UIColor.SystemBlue);
+                    return MakeActionCell(tableView, "Выбрать файл игры (.apk / .apks)", "square.and.arrow.down", UIColor.SystemBlue);
                 }
             }
             else
@@ -566,7 +613,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         return toolIdx switch
         {
             0 => MakeToolCell(tableView, "Запустить без модов (Vanilla)", "gamecontroller", disclosure: false),
-            1 => MakeToolCell(tableView, "Импортировать архив (.zip)", "square.and.arrow.down", disclosure: false),
+            1 => MakeToolCell(tableView, "Импортировать файл (.apk / .zip)", "square.and.arrow.down", disclosure: false),
             _ => MakeToolCell(tableView, "Журнал SMAPI", "doc.text", disclosure: true)
         };
     }
@@ -708,7 +755,8 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
 
     private void OpenZipPicker()
     {
-        var picker = new UIDocumentPickerViewController(new[] { UTTypes.Zip, UTTypes.Archive }, asCopy: true);
+        // UTTypes.Item allows selecting .apk, .apks, .xapk, .apkm, and .zip in iOS Files
+        var picker = new UIDocumentPickerViewController(new[] { UTTypes.Item }, asCopy: true);
         picker.Delegate = this;
         PresentViewController(picker, true, null);
     }
@@ -721,14 +769,18 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         string zipName = Path.GetFileName(zipPath);
 
         _busy = true;
-        var progressAlert = UIAlertController.Create("Импорт архива", $"Распаковка {zipName}…", UIAlertControllerStyle.Alert);
+        var progressAlert = UIAlertController.Create("Импорт файла", $"Подготовка {zipName}…", UIAlertControllerStyle.Alert);
         PresentViewController(progressAlert, true, null);
 
         Task.Run(() =>
         {
             try
             {
-                string summary = ImportArchiveSmart(zipPath, zipName);
+                string summary = ImportArchiveSmart(zipPath, zipName, msg =>
+                {
+                    InvokeOnMainThread(() => progressAlert.Message = msg);
+                });
+                Program.EnsureBundledSmapiInstalled();
                 HostLogger.Log(summary);
                 InvokeOnMainThread(() =>
                 {
@@ -763,10 +815,28 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         PresentViewController(alert, true, null);
     }
 
-    internal static string ImportArchiveSmart(string zipPath, string zipName)
+    internal static string ImportArchiveSmart(string zipPath, string zipName, Action<string>? onProgress = null)
     {
+        string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
+        string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
+        Directory.CreateDirectory(gameDataDir);
+        Directory.CreateDirectory(modsDir);
+
+        bool isAndroidPkg;
+        List<string> entries;
+        using (var probe = ZipFile.OpenRead(zipPath))
+        {
+            isAndroidPkg = AndroidApkImporter.IsAndroidPackage(probe);
+            entries = probe.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+        }
+
+        if (isAndroidPkg)
+        {
+            var res = AndroidApkImporter.ImportFromApkOrBundle(zipPath, gameDataDir, onProgress);
+            return $"Игра установлена из «{zipName}»!\nАссетов: {res.ContentFilesExtracted}, библиотек: {res.CompanionDllsExtracted + 1}.";
+        }
+
         using var archive = ZipFile.OpenRead(zipPath);
-        var entries = archive.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
 
         bool hasSmapi = entries.Any(e => e.EndsWith("StardewModdingAPI.dll", StringComparison.OrdinalIgnoreCase));
         bool hasGameData = entries.Any(e =>
@@ -775,11 +845,6 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         bool hasManifest = entries.Any(e =>
             e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
             e.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase));
-
-        string gameDataDir = Path.Combine(HostLogger.DocumentsDir, "GameData");
-        string modsDir = Path.Combine(HostLogger.DocumentsDir, "Mods");
-        Directory.CreateDirectory(gameDataDir);
-        Directory.CreateDirectory(modsDir);
 
         if (hasSmapi)
         {
