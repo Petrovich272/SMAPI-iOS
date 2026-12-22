@@ -50,10 +50,10 @@ extern const char *mono_error_get_message(void *mono_error);
 #define SMAPI_IM_CODE_INTERP      0
 #define SMAPI_IM_CODE_COMPILED    1
 
-// Exact MonoMethod / MonoClassField / MonoType offsets from v10.0.0 class-internals.h
+// Exact MonoMethod / MonoClassField / MonoType offsets from v10.0.0 class-internals.h / metadata-internals.h
 #define SMAPI_MONO_METHOD_FLAGS_OFF   0x00u
 #define SMAPI_MONO_METHOD_BITFLD_OFF  0x21u // bit 4 = is_inflated, bit 5 = skip_visibility
-#define SMAPI_MONO_INFLATED_DECL_OFF  0x40u
+#define SMAPI_MONO_INFLATED_DECL_OFF  0x48u // sizeof(MonoMethodWrapper) == 0x48 on arm64 in v10.0.0
 #define SMAPI_MONO_FIELD_TYPE_OFF     0x00u
 #define SMAPI_MONO_TYPE_ATTRS_OFF     0x08u
 
@@ -293,6 +293,12 @@ const char *smapi_ios_harmony_last_error(void) {
 }
 
 __attribute__((used, visibility("default")))
+void smapi_ios_harmony_set_skip_visibility(void *mono_method) {
+    if (!mono_method) return;
+    __atomic_fetch_or((uint8_t *)mono_method + SMAPI_MONO_METHOD_BITFLD_OFF, 0x20u, __ATOMIC_RELEASE);
+}
+
+__attribute__((used, visibility("default")))
 void smapi_ios_harmony_allow_method(void *mono_method) {
     void *cur = mono_method;
     for (int depth = 0; cur && depth < 8; depth++) {
@@ -300,7 +306,7 @@ void smapi_ios_harmony_allow_method(void *mono_method) {
         uint8_t bitfld = *((const uint8_t *)cur + SMAPI_MONO_METHOD_BITFLD_OFF);
         if ((bitfld & 0x10u) == 0u) break;
         void *decl = rdPtr(cur, SMAPI_MONO_INFLATED_DECL_OFF);
-        if (!decl || decl == cur) break;
+        if (!decl || decl == cur || (uintptr_t)decl < 0x10000u) break;
         cur = decl;
     }
 }
