@@ -252,7 +252,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
             NavigationItem.LeftBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Cancel, (_, _) => DismissOrPop());
         NavigationItem.RightBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Save, (_, _) => SaveConfig());
 
-        _modeSegment = new UISegmentedControl(new[] { "Настройки", "JSON" })
+        _modeSegment = new UISegmentedControl(new[] { L10n.T("Settings", "Настройки"), "JSON" })
         {
             SelectedSegment = 0,
             TranslatesAutoresizingMaskIntoConstraints = false
@@ -474,7 +474,9 @@ internal sealed class ModConfigEditorViewController : UIViewController
             noteRow.HeightAnchor.ConstraintEqualTo(44).Active = true;
             var note = new UILabel
             {
-                Text = $"Ещё {nestedCount} вложенных разделов доступны во вкладке JSON",
+                Text = L10n.T(
+                    $"{nestedCount} nested section(s) available in the JSON tab",
+                    $"Ещё {nestedCount} вложенных разделов доступны во вкладке JSON"),
                 TextColor = UIColor.SecondaryLabel,
                 Font = UIFont.SystemFontOfSize(13),
                 TranslatesAutoresizingMaskIntoConstraints = false
@@ -537,7 +539,7 @@ internal sealed class ModConfigEditorViewController : UIViewController
         }
         catch (Exception ex)
         {
-            var alert = UIAlertController.Create("Ошибка JSON", ex.Message, UIAlertControllerStyle.Alert);
+            var alert = UIAlertController.Create(L10n.T("Invalid JSON", "Ошибка JSON"), ex.Message, UIAlertControllerStyle.Alert);
             alert.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
             PresentViewController(alert, true, null);
         }
@@ -552,7 +554,7 @@ internal sealed class LogViewerViewController : UIViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        Title = "Журнал SMAPI";
+        Title = L10n.T("SMAPI Logs", "Журнал SMAPI");
         NavigationItem.LargeTitleDisplayMode = UINavigationItemLargeTitleDisplayMode.Never;
         View!.BackgroundColor = UIColor.SystemBackground;
 
@@ -562,7 +564,10 @@ internal sealed class LogViewerViewController : UIViewController
             (_, _) =>
             {
                 UIPasteboard.General.String = BuildLogText();
-                var ok = UIAlertController.Create("Скопировано", "Лог скопирован в буфер обмена.", UIAlertControllerStyle.Alert);
+                var ok = UIAlertController.Create(
+                    L10n.T("Copied", "Скопировано"),
+                    L10n.T("Log copied to clipboard.", "Лог скопирован в буфер обмена."),
+                    UIAlertControllerStyle.Alert);
                 ok.AddAction(UIAlertAction.Create("OK", UIAlertActionStyle.Default, null));
                 PresentViewController(ok, true, null);
             });

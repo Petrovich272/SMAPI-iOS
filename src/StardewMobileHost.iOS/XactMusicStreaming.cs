@@ -1,7 +1,9 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Foundation;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Audio;
+using UIKit;
 
 namespace StardewMobileHost.iOS;
 
@@ -15,7 +17,11 @@ internal static class XactMusicStreaming
 {
     private static readonly object CacheLock = new();
     private static readonly LinkedList<CacheEntry> LruCache = new();
+    private static readonly List<CacheEntry> PendingDispose = new();
+    private static readonly List<SoundEffectInstance> PausedForBackground = new();
     private const int MaxCachedTracks = 3;
+    private static NSObject? _resignObs;
+    private static NSObject? _activeObs;
 
     private static FieldInfo? _fStreaming;
     private static FieldInfo? _fSounds;
@@ -92,6 +98,7 @@ internal static class XactMusicStreaming
             if (HarmonyNativeBridge.TryDirectDetour(origMethod, replMethod))
             {
                 _installed = true;
+                RegisterLifecycleObservers();
                 HostLogger.Log("[XactMusic] Detoured WaveBank.GetSoundEffectInstance -> on-demand MS-ADPCM Music.xwb streaming ACTIVE!");
             }
             else
@@ -188,17 +195,13 @@ internal static class XactMusicStreaming
 
         lock (CacheLock)
         {
+            CleanupPendingDisposalsLocked();
             LruCache.AddFirst(new CacheEntry { Key = key, Effect = effect, LastInstance = instance });
             while (LruCache.Count > MaxCachedTracks)
             {
                 var tail = LruCache.Last!;
                 LruCache.RemoveLast();
-                try
-                {
-                    if (tail.Value.LastInstance == null || tail.Value.LastInstance.IsDisposed || tail.Value.LastInstance.State == SoundState.Stopped)
-                        tail.Value.Effect.Dispose();
-                }
-                catch { }
+                TryDisposeOrDeferLocked(tail.Value);
             }
         }
 
@@ -218,6 +221,92 @@ internal static class XactMusicStreaming
             return File.OpenRead(candidate);
 
         return TitleContainer.OpenStream(rawFileName);
+    }
+
+    private static void TryDisposeOrDeferLocked(CacheEntry entry)
+    {
+        try
+        {
+            if (entry.Effect.IsDisposed) return;
+            if (entry.LastInstance == null || entry.LastInstance.IsDisposed || entry.LastInstance.State == SoundState.Stopped)
+            {
+                entry.Effect.Dispose();
+                return;
+            }
+        }
+        catch
+        {
+            try { entry.Effect.Dispose(); } catch { }
+            return;
+        }
+        PendingDispose.Add(entry);
+    }
+
+    private static void CleanupPendingDisposalsLocked()
+    {
+        for (int i = PendingDispose.Count - 1; i >= 0; i--)
+        {
+            var entry = PendingDispose[i];
+            try
+            {
+                if (entry.Effect.IsDisposed)
+                {
+                    PendingDispose.RemoveAt(i);
+                }
+                else if (entry.LastInstance == null || entry.LastInstance.IsDisposed || entry.LastInstance.State == SoundState.Stopped)
+                {
+                    entry.Effect.Dispose();
+                    PendingDispose.RemoveAt(i);
+                }
+            }
+            catch
+            {
+                PendingDispose.RemoveAt(i);
+            }
+        }
+    }
+
+    private static void RegisterLifecycleObservers()
+    {
+        UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_resignObs != null) return;
+            _resignObs = UIApplication.Notifications.ObserveWillResignActive((_, _) =>
+            {
+                lock (CacheLock)
+                {
+                    PausedForBackground.Clear();
+                    foreach (var entry in LruCache)
+                    {
+                        try
+                        {
+                            if (entry.LastInstance != null && !entry.LastInstance.IsDisposed && entry.LastInstance.State == SoundState.Playing)
+                            {
+                                entry.LastInstance.Pause();
+                                PausedForBackground.Add(entry.LastInstance);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            });
+            _activeObs = UIApplication.Notifications.ObserveDidBecomeActive((_, _) =>
+            {
+                lock (CacheLock)
+                {
+                    foreach (var inst in PausedForBackground)
+                    {
+                        try
+                        {
+                            if (!inst.IsDisposed && inst.State == SoundState.Paused)
+                                inst.Resume();
+                        }
+                        catch { }
+                    }
+                    PausedForBackground.Clear();
+                }
+            });
+        });
     }
 
     public static void ToggleMute()

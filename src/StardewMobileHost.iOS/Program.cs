@@ -16,7 +16,7 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.7.9";
+    internal const string HostVersion = "0.8.0";
     internal const string BundledSmapiVersion = "4.5.2-ios.6";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 
@@ -160,6 +160,7 @@ public class Program : UIApplicationDelegate
 
     [ThreadStatic]
     private static bool _inFirstChance;
+    private static int _firstChanceCount;
 
     private void LaunchNativeMobileGame(bool useSmapi, Action<string> onStatusError)
     {
@@ -170,12 +171,16 @@ public class Program : UIApplicationDelegate
 
         if (!File.Exists(gameDll))
         {
-            onStatusError("Не найден StardewValley.Mobile.iOS.dll. Импортируйте GameData.zip.");
+            onStatusError(L10n.T(
+                "StardewValley.Mobile.iOS.dll not found. Please import your Stardew Valley Android file (.apk / .apks).",
+                "Не найден StardewValley.Mobile.iOS.dll. Импортируйте файл игры Stardew Valley (.apk / .apks)."));
             return;
         }
         if (!Directory.Exists(contentDir) || !Directory.EnumerateFiles(contentDir, "*.xnb", SearchOption.AllDirectories).Any())
         {
-            onStatusError("Отсутствуют файлы Content/*.xnb. Импортируйте GameData.zip.");
+            onStatusError(L10n.T(
+                "Content/*.xnb assets are missing. Please import your Stardew Valley Android file (.apk / .apks).",
+                "Отсутствуют файлы Content/*.xnb. Импортируйте файл игры Stardew Valley (.apk / .apks)."));
             return;
         }
 
@@ -193,14 +198,15 @@ public class Program : UIApplicationDelegate
                 HostLogger.Log($"[UNOBSERVED TASK] {e.Exception}");
             AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
             {
-                if (_inFirstChance) return;
+                if (_inFirstChance || _firstChanceCount >= 150) return;
                 _inFirstChance = true;
                 try
                 {
                     var ex = e.Exception;
                     if (ex is FileNotFoundException fnf && (fnf.Message.Contains(".ru-RU") || fnf.Message.Contains(".en-US") || fnf.Message.Contains("XmlSerializers")))
                         return;
-                    HostLogger.Log($"[1stChance] {ex.GetType().Name}: {ex.Message}");
+                    if (Interlocked.Increment(ref _firstChanceCount) <= 150)
+                        HostLogger.Log($"[1stChance] {ex.GetType().Name}: {ex.Message}");
                 }
                 finally { _inFirstChance = false; }
             };
@@ -284,7 +290,7 @@ public class Program : UIApplicationDelegate
         catch (Exception ex)
         {
             var root = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
-            string err = $"Ошибка запуска: {root.GetType().Name}: {root.Message}";
+            string err = $"{L10n.T("Launch error", "Ошибка запуска")}: {root.GetType().Name}: {root.Message}";
             HostLogger.Log($"{err}\n{root.InnerException?.Message}\n{root.StackTrace}");
             onStatusError(err);
         }
@@ -338,7 +344,7 @@ internal sealed class AutoLaunchSplashViewController : UIViewController
 
         _statusLbl = new UILabel
         {
-            Text = "Запуск SMAPI…",
+            Text = L10n.T("Starting SMAPI…", "Запуск SMAPI…"),
             TextColor = UIColor.SecondaryLabel,
             Font = UIFont.SystemFontOfSize(14, UIFontWeight.Regular)
         };
@@ -351,7 +357,7 @@ internal sealed class AutoLaunchSplashViewController : UIViewController
         centerStack.AddArrangedSubview(spinner);
 
         _settingsBtn = UIButton.FromType(UIButtonType.System);
-        _settingsBtn.SetTitle("  Моды и настройки", UIControlState.Normal);
+        _settingsBtn.SetTitle(L10n.T("  Mods & Settings", "  Моды и настройки"), UIControlState.Normal);
         var symCfg = UIImageSymbolConfiguration.Create(14, UIImageSymbolWeight.Medium);
         _settingsBtn.SetImage(UIImage.GetSystemImage("slider.horizontal.3", symCfg), UIControlState.Normal);
         _settingsBtn.TintColor = UIColor.Label;
@@ -393,7 +399,7 @@ internal sealed class AutoLaunchSplashViewController : UIViewController
             if (_handled) return;
             _handled = true;
             _settingsBtn.Hidden = true;
-            _statusLbl.Text = "Загрузка игры…";
+            _statusLbl.Text = L10n.T("Loading game…", "Загрузка игры…");
             _onAutoLaunch(err =>
             {
                 InvokeOnMainThread(() => _onOpenSettings(err));
@@ -444,7 +450,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         {
             string err = _initialError;
             _initialError = null;
-            ShowAlert("Не удалось запустить игру", err);
+            ShowAlert(L10n.T("Unable to Launch Game", "Не удалось запустить игру"), err);
         }
     }
 
@@ -460,7 +466,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
     {
         if (_hasGameData && _hasSmapi)
         {
-            var playItem = new UIBarButtonItem("Играть", UIBarButtonItemStyle.Done, (_, _) => TriggerLaunch(useSmapi: true))
+            var playItem = new UIBarButtonItem(L10n.T("Play", "Играть"), UIBarButtonItemStyle.Done, (_, _) => TriggerLaunch(useSmapi: true))
             {
                 Enabled = !_busy
             };
@@ -481,8 +487,8 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         return section switch
         {
             0 => IsFullyReady ? 2 : 3, // Ready: Play + AutoLaunch | Setup: GameData status + SMAPI status + Import
-            1 => _mods.Count + 1,      // Mods list + Add mod (.zip)
-            2 => _hasGameData ? 3 : 2, // Tools: [Vanilla], Import archive, Logs
+            1 => _mods.Count + 1,      // Mods list + Add mod (.zip/.7z/.rar)
+            2 => _hasGameData ? 4 : 3, // Tools: [Vanilla], Floating Hotkeys toggle, Import archive, Logs
             _ => 0
         };
     }
@@ -491,9 +497,9 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
     {
         return section switch
         {
-            0 => IsFullyReady ? null : "Первая настройка",
-            1 => _mods.Count > 0 ? $"Моды ({_mods.Count})" : "Моды",
-            2 => "Дополнительно",
+            0 => IsFullyReady ? null : L10n.T("Initial Setup", "Первая настройка"),
+            1 => _mods.Count > 0 ? L10n.T($"Mods ({_mods.Count})", $"Моды ({_mods.Count})") : L10n.T("Mods", "Моды"),
+            2 => L10n.T("Settings & Tools", "Дополнительно"),
             _ => null
         };
     }
@@ -503,17 +509,26 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         if (section == 0)
         {
             return IsFullyReady
-                ? "При включённом автозапуске игра открывается сразу. Чтобы вернуться в это меню, нажмите «Моды и настройки» на экране запуска."
-                : "Выберите Android-файл Stardew Valley (.apk / .apks / .xapk) — приложение само распакует игру и настроит SMAPI прямо на iPhone.";
+                ? L10n.T(
+                    "With Auto-Launch enabled, the game starts automatically. Tap “Mods & Settings” on the splash screen to return here.",
+                    "При включённом автозапуске игра открывается сразу. Чтобы вернуться в это меню, нажмите «Моды и настройки» на экране запуска.")
+                : L10n.T(
+                    "Select your Android Stardew Valley package (.apk / .apks / .xapk) — the app will extract game assets and configure SMAPI directly on your iPhone.",
+                    "Выберите Android-файл Stardew Valley (.apk / .apks / .xapk) — приложение само распакует игру и настроит SMAPI прямо на iPhone.");
         }
         if (section == 1)
         {
-            return "Переключайте моды перед запуском игры. Нажмите на мод, чтобы изменить config.json, или смахните влево для удаления.";
+            return L10n.T(
+                "Toggle mods before launching. Tap a mod to edit config.json, or swipe left to delete.",
+                "Переключайте моды перед запуском игры. Нажмите на мод, чтобы изменить config.json, или смахните влево для удаления.");
         }
         if (section == 2)
         {
             string jitText = _isJit ? "ARM64 JIT" : "0% JIT";
-            return $"v{Program.HostVersion} · {jitText} · Harmony: {HarmonyNativeBridge.StatusSummary} · XNB: {_xnbCount}";
+            string gestureHint = L10n.T(
+                "In-game: tap anywhere with 3 fingers to open or close mod hotkeys.",
+                "В игре: коснитесь экрана тремя пальцами, чтобы открыть или закрыть панель клавиш модов.");
+            return $"{gestureHint}\nv{Program.HostVersion} · {jitText} · Harmony: {HarmonyNativeBridge.StatusSummary} · XNB: {_xnbCount}";
         }
         return null;
     }
@@ -537,15 +552,19 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     cell.AccessoryView = null;
                     cell.ImageView.Image = UIImage.GetSystemImage(ok ? "checkmark.circle.fill" : "circle");
                     cell.ImageView.TintColor = ok ? UIColor.SystemGreen : UIColor.TertiaryLabel;
-                    cell.TextLabel.Text = row == 0 ? "Файлы игры (.apk / .apks)" : "Модлоудер (SMAPI 4.5.2)";
+                    cell.TextLabel.Text = row == 0
+                        ? L10n.T("Game Files (.apk / .apks)", "Файлы игры (.apk / .apks)")
+                        : L10n.T("Mod Loader (SMAPI 4.5.2)", "Модлоудер (SMAPI 4.5.2)");
                     cell.TextLabel.TextColor = UIColor.Label;
-                    cell.DetailTextLabel.Text = ok ? (row == 1 ? "Встроен" : "Установлено") : "Не выбрано";
+                    cell.DetailTextLabel.Text = ok
+                        ? (row == 1 ? L10n.T("Built-in", "Встроен") : L10n.T("Installed", "Установлено"))
+                        : L10n.T("Not selected", "Не выбрано");
                     cell.DetailTextLabel.TextColor = ok ? UIColor.SecondaryLabel : UIColor.SystemOrange;
                     return cell;
                 }
                 else
                 {
-                    return MakeActionCell(tableView, "Выбрать файл игры (.apk / .apks)", "square.and.arrow.down", UIColor.SystemBlue);
+                    return MakeActionCell(tableView, L10n.T("Select Game File (.apk / .apks)", "Выбрать файл игры (.apk / .apks)"), "square.and.arrow.down", UIColor.SystemBlue);
                 }
             }
             else
@@ -559,10 +578,12 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     cell.AccessoryView = null;
                     cell.ImageView.Image = UIImage.GetSystemImage("play.fill");
                     cell.ImageView.TintColor = UIColor.SystemBlue;
-                    cell.TextLabel.Text = _busy ? "Запуск…" : "Играть с SMAPI";
+                    cell.TextLabel.Text = _busy ? L10n.T("Launching…", "Запуск…") : L10n.T("Play with SMAPI", "Играть с SMAPI");
                     cell.TextLabel.TextColor = UIColor.SystemBlue;
                     cell.TextLabel.Font = UIFont.SystemFontOfSize(17, UIFontWeight.Semibold);
-                    cell.DetailTextLabel.Text = activeMods > 0 ? $"Активных модов: {activeMods}" : "Моды не включены";
+                    cell.DetailTextLabel.Text = activeMods > 0
+                        ? L10n.T($"Active mods: {activeMods}", $"Активных модов: {activeMods}")
+                        : L10n.T("No mods enabled", "Моды не включены");
                     cell.DetailTextLabel.TextColor = UIColor.SecondaryLabel;
                     return cell;
                 }
@@ -572,7 +593,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     cell.SelectionStyle = UITableViewCellSelectionStyle.None;
                     cell.ImageView.Image = UIImage.GetSystemImage("bolt");
                     cell.ImageView.TintColor = UIColor.SecondaryLabel;
-                    cell.TextLabel.Text = "Автозапуск";
+                    cell.TextLabel.Text = L10n.T("Auto-Launch", "Автозапуск");
                     cell.TextLabel.TextColor = UIColor.Label;
                     var sw = new UISwitch { On = Program.GetAutoLaunchEnabled() };
                     sw.ValueChanged += (_, _) => Program.SetAutoLaunchEnabled(sw.On);
@@ -587,7 +608,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         {
             if (row == _mods.Count)
             {
-                return MakeActionCell(tableView, "Добавить мод (.zip / .7z / .rar)", "plus.circle.fill", UIColor.SystemBlue);
+                return MakeActionCell(tableView, L10n.T("Add Mod (.zip / .7z / .rar)", "Добавить мод (.zip / .7z / .rar)"), "plus.circle.fill", UIColor.SystemBlue);
             }
 
             var mod = _mods[row];
@@ -602,7 +623,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             var metaParts = new List<string>();
             if (!string.IsNullOrEmpty(mod.Version)) metaParts.Add($"v{mod.Version}");
             if (!string.IsNullOrEmpty(mod.Author)) metaParts.Add(mod.Author);
-            if (mod.SubModCount > 1) metaParts.Add($"{mod.SubModCount} комп.");
+            if (mod.SubModCount > 1) metaParts.Add(L10n.T($"{mod.SubModCount} packs", $"{mod.SubModCount} комп."));
             if (mod.ConfigPath != null) metaParts.Add("config.json");
             cell.DetailTextLabel.Text = string.Join(" · ", metaParts);
             cell.DetailTextLabel.TextColor = UIColor.SecondaryLabel;
@@ -619,13 +640,27 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             return cell;
         }
 
-        // Section 2: Tools
+        // Section 2: Settings & Tools
         int toolIdx = _hasGameData ? row : row + 1;
+        if (toolIdx == 1)
+        {
+            var cell = DequeueCell(tableView, "floatingHotkeyRow", UITableViewCellStyle.Default);
+            cell.SelectionStyle = UITableViewCellSelectionStyle.None;
+            cell.ImageView.Image = UIImage.GetSystemImage("keyboard");
+            cell.ImageView.TintColor = UIColor.SecondaryLabel;
+            cell.TextLabel.Text = L10n.T("Floating Hotkeys Button", "Кнопка клавиш на экране");
+            cell.TextLabel.TextColor = UIColor.Label;
+            var sw = new UISwitch { On = VirtualHotkeyOverlay.GetFloatingButtonEnabled() };
+            sw.ValueChanged += (_, _) => VirtualHotkeyOverlay.SetFloatingButtonEnabled(sw.On);
+            cell.AccessoryView = sw;
+            return cell;
+        }
+
         return toolIdx switch
         {
-            0 => MakeToolCell(tableView, "Запустить без модов (Vanilla)", "gamecontroller", disclosure: false),
-            1 => MakeToolCell(tableView, "Импортировать файл (.apk / .zip)", "square.and.arrow.down", disclosure: false),
-            _ => MakeToolCell(tableView, "Журнал SMAPI", "doc.text", disclosure: true)
+            0 => MakeToolCell(tableView, L10n.T("Launch without Mods (Vanilla)", "Запустить без модов (Vanilla)"), "gamecontroller", disclosure: false),
+            2 => MakeToolCell(tableView, L10n.T("Import File (.apk / .zip)", "Импортировать файл (.apk / .zip)"), "square.and.arrow.down", disclosure: false),
+            _ => MakeToolCell(tableView, L10n.T("SMAPI Logs", "Журнал SMAPI"), "doc.text", disclosure: true)
         };
     }
 
@@ -704,10 +739,10 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                 case 0:
                     TriggerLaunch(useSmapi: false);
                     break;
-                case 1:
+                case 2:
                     OpenZipPicker();
                     break;
-                case 2:
+                case 3:
                     NavigationController?.PushViewController(new LogViewerViewController(), animated: true);
                     break;
             }
@@ -722,19 +757,19 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         var mod = _mods[indexPath.Row];
         var deleteAction = UIContextualAction.FromContextualActionStyle(
             UIContextualActionStyle.Destructive,
-            "Удалить",
+            L10n.T("Delete", "Удалить"),
             (_, _, completion) =>
             {
                 var confirm = UIAlertController.Create(
-                    $"Удалить «{mod.DisplayName}»?",
-                    "Папка мода будет удалена без возможности восстановления.",
+                    L10n.T($"Delete “{mod.DisplayName}”?", $"Удалить «{mod.DisplayName}»?"),
+                    L10n.T("The mod folder will be permanently removed.", "Папка мода будет удалена без возможности восстановления."),
                     UIAlertControllerStyle.ActionSheet);
-                confirm.AddAction(UIAlertAction.Create("Удалить", UIAlertActionStyle.Destructive, _ =>
+                confirm.AddAction(UIAlertAction.Create(L10n.T("Delete", "Удалить"), UIAlertActionStyle.Destructive, _ =>
                 {
                     ModDirectoryService.DeleteMod(mod);
                     ReloadAll();
                 }));
-                confirm.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+                confirm.AddAction(UIAlertAction.Create(L10n.T("Cancel", "Отмена"), UIAlertActionStyle.Cancel, null));
 
                 if (confirm.PopoverPresentationController != null && tableView.CellAt(indexPath) is UIView anchor)
                 {
@@ -759,7 +794,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             {
                 _busy = false;
                 ReloadAll();
-                ShowAlert("Ошибка запуска", err);
+                ShowAlert(L10n.T("Launch Error", "Ошибка запуска"), err);
             });
         });
     }
@@ -780,7 +815,10 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         string zipName = Path.GetFileName(zipPath);
 
         _busy = true;
-        var progressAlert = UIAlertController.Create("Импорт файла", $"Подготовка {zipName}…", UIAlertControllerStyle.Alert);
+        var progressAlert = UIAlertController.Create(
+            L10n.T("Importing File", "Импорт файла"),
+            L10n.T($"Preparing {zipName}…", $"Подготовка {zipName}…"),
+            UIAlertControllerStyle.Alert);
         PresentViewController(progressAlert, true, null);
 
         Task.Run(() =>
@@ -799,7 +837,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     progressAlert.DismissViewController(true, () =>
                     {
                         ReloadAll();
-                        ShowAlert("Готово", summary);
+                        ShowAlert(L10n.T("Done", "Готово"), summary);
                     });
                 });
             }
@@ -812,7 +850,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                     progressAlert.DismissViewController(true, () =>
                     {
                         ReloadAll();
-                        ShowAlert("Ошибка импорта", ex.Message);
+                        ShowAlert(L10n.T("Import Error", "Ошибка импорта"), ex.Message);
                     });
                 });
             }
@@ -835,7 +873,9 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
 
         var fi = new FileInfo(zipPath);
         if (!fi.Exists || fi.Length == 0)
-            throw new InvalidOperationException($"Файл «{zipName}» пустой (0 байт). Дождитесь завершения загрузки и попробуйте снова.");
+            throw new InvalidOperationException(L10n.T(
+                $"File “{zipName}” is empty (0 bytes). Wait for the download to finish and try again.",
+                $"Файл «{zipName}» пустой (0 байт). Дождитесь завершения загрузки и попробуйте снова."));
 
         byte[] header = new byte[Math.Min(16, (int)fi.Length)];
         using (var fs = File.OpenRead(zipPath))
@@ -849,7 +889,9 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             hdrText.StartsWith("<!DOC", StringComparison.OrdinalIgnoreCase) ||
             hdrText.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException($"Файл «{zipName}» — это HTML-страница, а не архив мода. Скачайте файл заново с Nexus Mods.");
+            throw new InvalidOperationException(L10n.T(
+                $"File “{zipName}” is an HTML web page, not a mod archive. Please re-download it from Nexus Mods.",
+                $"Файл «{zipName}» — это HTML-страница, а не архив мода. Скачайте файл заново с Nexus Mods."));
         }
 
         if (is7z || isRar || !isZip)
@@ -867,22 +909,27 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         }
         catch (InvalidDataException)
         {
-            throw new InvalidOperationException($"ZIP-архив «{zipName}» повреждён или скачан не полностью ({fi.Length / 1024} КБ). Попробуйте скачать его заново.");
+            throw new InvalidOperationException(L10n.T(
+                $"ZIP archive “{zipName}” is corrupted or incomplete ({fi.Length / 1024} KB). Please download it again.",
+                $"ZIP-архив «{zipName}» повреждён или скачан не полностью ({fi.Length / 1024} КБ). Попробуйте скачать его заново."));
         }
 
         if (isAndroidPkg)
         {
             var res = AndroidApkImporter.ImportFromApkOrBundle(zipPath, gameDataDir, onProgress);
-            return $"Игра установлена из «{zipName}»!\nАссетов: {res.ContentFilesExtracted}, библиотек: {res.CompanionDllsExtracted + 1}.";
+            return L10n.T(
+                $"Game installed from “{zipName}”!\nAssets: {res.ContentFilesExtracted}, assemblies: {res.CompanionDllsExtracted + 1}.",
+                $"Игра установлена из «{zipName}»!\nАссетов: {res.ContentFilesExtracted}, библиотек: {res.CompanionDllsExtracted + 1}.");
         }
 
         using var archive = ZipFile.OpenRead(zipPath);
+        var cleanEntries = entries.Where(e => !IsJunkArchiveEntry(e)).ToList();
 
-        bool hasSmapi = entries.Any(e => e.EndsWith("StardewModdingAPI.dll", StringComparison.OrdinalIgnoreCase));
-        bool hasGameData = entries.Any(e =>
+        bool hasSmapi = cleanEntries.Any(e => e.EndsWith("StardewModdingAPI.dll", StringComparison.OrdinalIgnoreCase));
+        bool hasGameData = cleanEntries.Any(e =>
             e.StartsWith("Content/", StringComparison.OrdinalIgnoreCase) ||
             e.EndsWith("StardewValley.Mobile.iOS.dll", StringComparison.OrdinalIgnoreCase));
-        bool hasManifest = entries.Any(e =>
+        bool hasManifest = cleanEntries.Any(e =>
             e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
             e.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase));
 
@@ -891,7 +938,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             foreach (var entry in archive.Entries)
             {
                 string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-                if (string.IsNullOrEmpty(norm) || norm.EndsWith('/')) continue;
+                if (string.IsNullOrEmpty(norm) || norm.EndsWith('/') || IsJunkArchiveEntry(norm) || norm.Contains("..")) continue;
 
                 string destPath = norm.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase)
                     ? Path.Combine(modsDir, norm["Mods/".Length..])
@@ -900,28 +947,52 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                 Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
                 entry.ExtractToFile(destPath, overwrite: true);
             }
-            return $"Установлен SMAPI из «{zipName}».";
+            return L10n.T($"Installed SMAPI from “{zipName}”.", $"Установлен SMAPI из «{zipName}».");
         }
 
         if (hasGameData)
         {
-            ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
-            return $"Импортированы файлы игры из «{zipName}».";
+            ExtractZipClean(archive, gameDataDir);
+            return L10n.T($"Imported game files from “{zipName}”.", $"Импортированы файлы игры из «{zipName}».");
         }
 
         if (hasManifest)
         {
-            bool rootManifest = entries.Any(e => e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+            bool rootManifest = cleanEntries.Any(e => e.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
             string targetDir = rootManifest
                 ? Path.Combine(modsDir, Path.GetFileNameWithoutExtension(zipName))
                 : modsDir;
             Directory.CreateDirectory(targetDir);
-            ZipFile.ExtractToDirectory(zipPath, targetDir, overwriteFiles: true);
-            return $"Установлен мод из «{zipName}».";
+            ExtractZipClean(archive, targetDir);
+            return L10n.T($"Installed mod from “{zipName}”.", $"Установлен мод из «{zipName}».");
         }
 
-        ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
-        return $"Архив «{zipName}» распакован в GameData.";
+        throw new InvalidOperationException(L10n.T(
+            $"“{zipName}” does not contain a SMAPI mod (manifest.json) or Android Stardew Valley package (.apk / .apks).",
+            $"Архив «{zipName}» не содержит мод SMAPI (manifest.json) или файлы игры Stardew Valley (.apk / .apks)."));
+    }
+
+    private static bool IsJunkArchiveEntry(string normalizedPath)
+    {
+        string p = normalizedPath.TrimStart('/');
+        if (p.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase)) return true;
+        string fileName = Path.GetFileName(p);
+        return fileName.StartsWith("._", StringComparison.Ordinal) ||
+               fileName.Equals(".DS_Store", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ExtractZipClean(ZipArchive archive, string destRoot)
+    {
+        foreach (var entry in archive.Entries)
+        {
+            string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (string.IsNullOrEmpty(norm) || norm.EndsWith('/') || IsJunkArchiveEntry(norm) || norm.Contains(".."))
+                continue;
+            string destPath = Path.Combine(destRoot, norm.Replace('/', Path.DirectorySeparatorChar));
+            string? dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            entry.ExtractToFile(destPath, overwrite: true);
+        }
     }
 
     private static string ImportNonZipArchive(
@@ -933,23 +1004,31 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         bool isRar,
         Action<string>? onProgress)
     {
-        string fmt = is7z ? "7z" : isRar ? "RAR" : "архива";
-        onProgress?.Invoke($"Распаковка {fmt} ({archiveName})…");
+        string fmt = is7z ? "7z" : isRar ? "RAR" : L10n.T("archive", "архива");
+        onProgress?.Invoke(L10n.T($"Extracting {fmt} ({archiveName})…", $"Распаковка {fmt} ({archiveName})…"));
 
         try
         {
             using var archive = ArchiveFactory.Open(archivePath);
-            var fileEntries = archive.Entries.Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key)).ToList();
+            var fileEntries = archive.Entries
+                .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key) && !IsJunkArchiveEntry(e.Key!.Replace('\\', '/')))
+                .ToList();
             var names = fileEntries.Select(e => e.Key!.Replace('\\', '/').TrimStart('/')).ToList();
 
             bool hasManifest = names.Any(n =>
                 n.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
                 n.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase));
-            bool rootManifest = names.Any(n => n.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+            if (!hasManifest)
+            {
+                throw new InvalidOperationException(L10n.T(
+                    $"“{archiveName}” does not contain a SMAPI mod (manifest.json).",
+                    $"Архив «{archiveName}» не содержит мод SMAPI (manifest.json)."));
+            }
 
-            string baseDest = hasManifest
-                ? (rootManifest ? Path.Combine(modsDir, Path.GetFileNameWithoutExtension(archiveName)) : modsDir)
-                : gameDataDir;
+            bool rootManifest = names.Any(n => n.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+            string baseDest = rootManifest
+                ? Path.Combine(modsDir, Path.GetFileNameWithoutExtension(archiveName))
+                : modsDir;
             Directory.CreateDirectory(baseDest);
 
             foreach (var entry in fileEntries)
@@ -962,13 +1041,19 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
                 entry.WriteToFile(destPath, new ExtractionOptions { Overwrite = true, ExtractFullPath = false });
             }
 
-            return hasManifest
-                ? $"Установлен мод из «{archiveName}» ({fmt.ToUpperInvariant()})."
-                : $"Архив «{archiveName}» распакован.";
+            return L10n.T(
+                $"Installed mod from “{archiveName}” ({fmt.ToUpperInvariant()}).",
+                $"Установлен мод из «{archiveName}» ({fmt.ToUpperInvariant()}).");
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"Не удалось открыть «{archiveName}» ({ex.Message}). Убедитесь, что файл полностью скачан и является архивом .zip / .7z / .rar.");
+            throw new InvalidOperationException(L10n.T(
+                $"Could not open “{archiveName}” ({ex.Message}). Make sure it is a complete .zip / .7z / .rar archive.",
+                $"Не удалось открыть «{archiveName}» ({ex.Message}). Убедитесь, что файл полностью скачан и является архивом .zip / .7z / .rar."));
         }
     }
 }

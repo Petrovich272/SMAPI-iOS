@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationTitle>StardewMobile</ApplicationTitle>
     <ApplicationId>com.stardewmobile.ios.smapi</ApplicationId>
-    <ApplicationVersion>18</ApplicationVersion>
-    <ApplicationDisplayVersion>0.7.9</ApplicationDisplayVersion>
+    <ApplicationVersion>20</ApplicationVersion>
+    <ApplicationDisplayVersion>0.8.0</ApplicationDisplayVersion>
 
     <!-- Hybrid 0% JIT Mono Interpreter: keeps BCL AOT-fast while allowing dynamic IL / SMAPI / Mods -->
     <UseInterpreter>true</UseInterpreter>

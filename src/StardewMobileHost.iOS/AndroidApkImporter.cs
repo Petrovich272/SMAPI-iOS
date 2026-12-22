@@ -25,6 +25,14 @@ public static class AndroidApkImporter
     private static readonly byte[] XabaMagic = "XABA"u8.ToArray();
     private static readonly byte[] XalzMagic = "XALZ"u8.ToArray();
 
+    private static bool IsRu =>
+#if IOS
+        L10n.IsRu;
+#else
+        System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("ru", StringComparison.OrdinalIgnoreCase);
+#endif
+    private static string T(string en, string ru) => IsRu ? ru : en;
+
     private static readonly HashSet<string> CompanionDllNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "StardewValley.GameData.dll",
@@ -88,13 +96,14 @@ public static class AndroidApkImporter
 
         try
         {
-            onProgress?.Invoke("Анализ файла игры…");
+            onProgress?.Invoke(T("Inspecting game package…", "Анализ файла игры…"));
             ProcessZipFile(packagePath, tempWorkDir, contentOutDir, extractedDlls, ref contentExtracted, onProgress);
 
             if (!extractedDlls.TryGetValue("StardewValley.dll", out string? rawSdvDll) || !File.Exists(rawSdvDll))
             {
-                throw new InvalidOperationException(
-                    "Внутри файла не найдена сборка StardewValley.dll. Убедитесь, что выбран полный Android-файл Stardew Valley (.apk / .apks / .xapk).");
+                throw new InvalidOperationException(T(
+                    "StardewValley.dll was not found inside this package. Please select the full Android Stardew Valley file (.apk / .apks / .xapk).",
+                    "Внутри файла не найдена сборка StardewValley.dll. Убедитесь, что выбран полный Android-файл Stardew Valley (.apk / .apks / .xapk)."));
             }
 
             // Copy companion game DLLs into GameData/
@@ -109,14 +118,15 @@ public static class AndroidApkImporter
             }
 
             // Rewrite StardewValley.dll -> StardewValley.Mobile.iOS.dll on-device via Mono.Cecil
-            onProgress?.Invoke("Адаптация StardewValley.dll для iOS…");
+            onProgress?.Invoke(T("Adapting StardewValley.dll for iOS…", "Адаптация StardewValley.dll для iOS…"));
             string outGameDll = Path.Combine(gameDataDir, "StardewValley.Mobile.iOS.dll");
             var (rewrittenRefs, mgPatches) = RewriteAndroidAssemblyForIos(rawSdvDll, outGameDll, gameDataDir);
 
             if (contentExtracted == 0 && (!Directory.Exists(contentOutDir) || !Directory.EnumerateFiles(contentOutDir, "*.xnb", SearchOption.AllDirectories).Any()))
             {
-                throw new InvalidOperationException(
-                    "В этом APK не найдена папка assets/Content/. Если игра разбита на несколько файлов (Split APK), выберите полный архив .apks / .xapk.");
+                throw new InvalidOperationException(T(
+                    "assets/Content/ was not found in this APK. If your game uses Split APKs, please select the complete .apks / .xapk bundle.",
+                    "В этом APK не найдена папка assets/Content/. Если игра разбита на несколько файлов (Split APK), выберите полный архив .apks / .xapk."));
             }
 
             return new ApkImportResult(contentExtracted, companionsCopied, rewrittenRefs, mgPatches, outGameDll);
@@ -154,7 +164,7 @@ public static class AndroidApkImporter
                 if (hasArm64Split && (nestedName.Contains("armeabi", StringComparison.OrdinalIgnoreCase) || nestedName.Contains("x86", StringComparison.OrdinalIgnoreCase)))
                     continue;
 
-                onProgress?.Invoke($"Распаковка {nestedName}…");
+                onProgress?.Invoke(T($"Extracting {nestedName}…", $"Распаковка {nestedName}…"));
                 string tmpApk = Path.Combine(tempWorkDir, Guid.NewGuid().ToString("N")[..6] + "_" + nestedName);
                 try
                 {
@@ -204,7 +214,7 @@ public static class AndroidApkImporter
                 contentExtracted++;
                 localDone++;
                 if (localDone % 250 == 0 || localDone == total)
-                    onProgress?.Invoke($"Распаковка ассетов ({localDone} / {total})…");
+                    onProgress?.Invoke(T($"Extracting assets ({localDone} / {total})…", $"Распаковка ассетов ({localDone} / {total})…"));
             }
         }
 
@@ -245,7 +255,7 @@ public static class AndroidApkImporter
                 extractedDlls.Count >= CompanionDllNames.Count + 2)
                 break;
 
-            onProgress?.Invoke("Извлечение сборок .NET…");
+            onProgress?.Invoke(T("Extracting .NET assemblies…", "Извлечение сборок .NET…"));
             byte[] rawBlob = ReadEntryBytes(blobEntry);
             int xabaOff = FindMagic(rawBlob, XabaMagic, Math.Min(rawBlob.Length, 131072));
             if (xabaOff < 0) continue;

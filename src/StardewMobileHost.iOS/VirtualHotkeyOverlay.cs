@@ -19,15 +19,41 @@ internal sealed record HotkeyEntry(string KeyTitle, string Subtitle, string SBut
 /// </summary>
 internal static class VirtualHotkeyOverlay
 {
+    internal const string FloatingButtonPrefKey = "smapi_pref_floating_hotkey_btn_v8";
+
     private static PassthroughOverlayWindow? _overlayWindow;
+    private static HotkeyOverlayViewController? _controller;
     private static MethodInfo? _overrideButtonMethod;
     private static Type? _sButtonType;
+    private static readonly HashSet<IntPtr> _gestureWindows = new();
+    private static readonly ThreeFingerGestureDelegate _gestureDelegate = new();
+    private static NSObject? _keyWindowObs;
+
+    public static bool GetFloatingButtonEnabled()
+    {
+        var ud = NSUserDefaults.StandardUserDefaults;
+        if (ud.ValueForKey(new NSString(FloatingButtonPrefKey)) == null)
+            return false; // Clean screen by default — 3-finger tap opens hotkeys
+        return ud.BoolForKey(FloatingButtonPrefKey);
+    }
+
+    public static void SetFloatingButtonEnabled(bool enabled)
+    {
+        var ud = NSUserDefaults.StandardUserDefaults;
+        ud.SetBool(enabled, FloatingButtonPrefKey);
+        ud.Synchronize();
+        UIApplication.SharedApplication.BeginInvokeOnMainThread(() => _controller?.UpdateFloatingButtonVisibility());
+    }
 
     public static void Install()
     {
         UIApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
-            if (_overlayWindow != null) return;
+            if (_overlayWindow != null)
+            {
+                AttachThreeFingerGestureToGameWindows();
+                return;
+            }
 
             var scene = UIApplication.SharedApplication.ConnectedScenes
                 .OfType<UIWindowScene>()
@@ -38,14 +64,67 @@ internal static class VirtualHotkeyOverlay
                 ? new PassthroughOverlayWindow(scene)
                 : new PassthroughOverlayWindow(UIScreen.MainScreen.Bounds);
 
+            var vc = new HotkeyOverlayViewController();
             win.WindowLevel = UIWindowLevel.StatusBar + 10;
             win.BackgroundColor = UIColor.Clear;
             win.Opaque = false;
-            win.RootViewController = new HotkeyOverlayViewController();
+            win.RootViewController = vc;
             win.Hidden = false;
             _overlayWindow = win;
-            HostLogger.Log("[HotkeyOverlay] Native iOS dynamic-binds HUD installed.");
+            _controller = vc;
+
+            AttachThreeFingerGestureToGameWindows();
+            _keyWindowObs ??= UIWindow.Notifications.ObserveDidBecomeKey((_, _) => AttachThreeFingerGestureToGameWindows());
+            Task.Delay(3000).ContinueWith(_ =>
+                UIApplication.SharedApplication.BeginInvokeOnMainThread(AttachThreeFingerGestureToGameWindows));
+
+            HostLogger.Log($"[HotkeyOverlay] Native iOS HUD installed (3-finger tap active, floatingBtn={GetFloatingButtonEnabled()}).");
         });
+    }
+
+    internal static void AttachThreeFingerGestureToGameWindows()
+    {
+        try
+        {
+            var windows = UIApplication.SharedApplication.ConnectedScenes
+                .OfType<UIWindowScene>()
+                .SelectMany(s => s.Windows)
+                .Where(w => w != null && w != _overlayWindow);
+
+            foreach (var w in windows)
+            {
+                if (!_gestureWindows.Add(w.Handle)) continue;
+                var tap = new UITapGestureRecognizer(() =>
+                {
+                    try
+                    {
+                        using var h = new UIImpactFeedbackGenerator(UIImpactFeedbackStyle.Light);
+                        h.ImpactOccurred();
+                    }
+                    catch { }
+                    _controller?.TogglePanelFromGesture();
+                })
+                {
+                    NumberOfTouchesRequired = 3,
+                    NumberOfTapsRequired = 1,
+                    CancelsTouchesInView = false,
+                    DelaysTouchesBegan = false,
+                    DelaysTouchesEnded = false,
+                    Delegate = _gestureDelegate
+                };
+                w.AddGestureRecognizer(tap);
+            }
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[HotkeyOverlay] 3-finger gesture attach note: {ex.Message}");
+        }
+    }
+
+    private sealed class ThreeFingerGestureDelegate : UIGestureRecognizerDelegate
+    {
+        public override bool ShouldRecognizeSimultaneously(UIGestureRecognizer gestureRecognizer, UIGestureRecognizer otherGestureRecognizer) => true;
+        public override bool ShouldReceiveTouch(UIGestureRecognizer recognizer, UITouch touch) => true;
     }
 
     public static bool SendKeyTap(string sButtonExpr)
@@ -427,8 +506,17 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         _triggerPill.ContentView.AddSubview(btn);
 
         _triggerPill.AddGestureRecognizer(new UIPanGestureRecognizer(HandleTriggerDrag));
+        _triggerPill.Hidden = !VirtualHotkeyOverlay.GetFloatingButtonEnabled();
         View!.AddSubview(_triggerPill);
     }
+
+    internal void UpdateFloatingButtonVisibility()
+    {
+        if (_triggerPill != null)
+            _triggerPill.Hidden = !VirtualHotkeyOverlay.GetFloatingButtonEnabled();
+    }
+
+    internal void TogglePanelFromGesture() => TogglePanel();
 
     private void BuildFloatingPanel()
     {
@@ -522,7 +610,9 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
         _emptyStateLabel = new UILabel
         {
-            Text = "Нет клавиш от модов\nБинды появятся автоматически из config.json модов\nили нажмите + чтобы добавить вручную",
+            Text = L10n.T(
+                "No mod hotkeys detected\nBinds appear automatically from mod config.json files\nor tap + to add a custom key",
+                "Нет клавиш от модов\nБинды появятся автоматически из config.json модов\nили нажмите + чтобы добавить вручную"),
             TextColor = UIColor.FromWhiteAlpha(1f, 0.48f),
             Font = UIFont.SystemFontOfSize(12.5f),
             TextAlignment = UITextAlignment.Center,
@@ -645,7 +735,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         card.AddSubview(stack);
 
         var scaleRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
-        var scaleTitle = new UILabel { Text = "Кнопки", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
+        var scaleTitle = new UILabel { Text = L10n.T("Buttons", "Кнопки"), TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
         scaleTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
         _scaleSlider = new UISlider { MinValue = 0.75f, MaxValue = 1.50f, Value = _buttonScale };
         _scaleValueLbl = new UILabel
@@ -668,7 +758,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         scaleRow.AddArrangedSubview(_scaleValueLbl);
 
         var alphaRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
-        var alphaTitle = new UILabel { Text = "Видимость", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
+        var alphaTitle = new UILabel { Text = L10n.T("Opacity", "Видимость"), TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
         alphaTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
         _alphaSlider = new UISlider { MinValue = 0.45f, MaxValue = 1.00f, Value = _panelAlpha };
         _alphaValueLbl = new UILabel
@@ -708,7 +798,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         };
 
         var resetBtn = UIButton.FromType(UIButtonType.System);
-        resetBtn.SetTitle("Сбросить", UIControlState.Normal);
+        resetBtn.SetTitle(L10n.T("Reset", "Сбросить"), UIControlState.Normal);
         resetBtn.TitleLabel!.Font = UIFont.SystemFontOfSize(12, UIFontWeight.Medium);
         resetBtn.SetContentHuggingPriority(1000, UILayoutConstraintAxis.Horizontal);
         resetBtn.TouchUpInside += (_, _) =>
@@ -962,16 +1052,16 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             {
                 if (gr.State != UIGestureRecognizerState.Began) return;
                 var sheet = UIAlertController.Create(
-                    $"Удалить клавишу «{entry.KeyTitle}»?",
+                    L10n.T($"Remove key “{entry.KeyTitle}”?", $"Удалить клавишу «{entry.KeyTitle}»?"),
                     null,
                     UIAlertControllerStyle.Alert);
-                sheet.AddAction(UIAlertAction.Create("Удалить", UIAlertActionStyle.Destructive, _ =>
+                sheet.AddAction(UIAlertAction.Create(L10n.T("Delete", "Удалить"), UIAlertActionStyle.Destructive, _ =>
                 {
                     _customHotkeys.RemoveAll(k => k.SButtonExpr.Equals(entry.SButtonExpr, StringComparison.OrdinalIgnoreCase));
                     SaveCustomKeys();
                     RebuildHotkeyButtons(rescanDisk: false);
                 }));
-                sheet.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+                sheet.AddAction(UIAlertAction.Create(L10n.T("Cancel", "Отмена"), UIAlertActionStyle.Cancel, null));
                 PresentViewController(sheet, true, null);
             });
             btn.AddGestureRecognizer(lp);
@@ -1058,20 +1148,22 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private void PromptCustomKey()
     {
         var alert = UIAlertController.Create(
-            "Добавить клавишу",
-            "Клавиша SMAPI (например: P, F1, LeftControl+P). Удерживайте добавленную кнопку, чтобы удалить.",
+            L10n.T("Add Key", "Добавить клавишу"),
+            L10n.T(
+                "Enter a SMAPI key (e.g. P, F1, LeftControl+P). Long-press a custom button to delete it.",
+                "Клавиша SMAPI (например: P, F1, LeftControl+P). Удерживайте добавленную кнопку, чтобы удалить."),
             UIAlertControllerStyle.Alert);
         alert.AddTextField(tf =>
         {
-            tf.Placeholder = "Клавиша (например P или F1)";
+            tf.Placeholder = L10n.T("Key (e.g. P or F1)", "Клавиша (например P или F1)");
             tf.AutocapitalizationType = UITextAutocapitalizationType.None;
             tf.AutocorrectionType = UITextAutocorrectionType.No;
         });
         alert.AddTextField(tf =>
         {
-            tf.Placeholder = "Подпись (необязательно)";
+            tf.Placeholder = L10n.T("Label (optional)", "Подпись (необязательно)");
         });
-        alert.AddAction(UIAlertAction.Create("Добавить на панель", UIAlertActionStyle.Default, _ =>
+        alert.AddAction(UIAlertAction.Create(L10n.T("Add to Panel", "Добавить на панель"), UIAlertActionStyle.Default, _ =>
         {
             string key = (alert.TextFields?[0].Text ?? "").Trim();
             string label = (alert.TextFields?[1].Text ?? "").Trim();
@@ -1082,7 +1174,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             SaveCustomKeys();
             RebuildHotkeyButtons(rescanDisk: false);
         }));
-        alert.AddAction(UIAlertAction.Create("Нажать один раз", UIAlertActionStyle.Default, _ =>
+        alert.AddAction(UIAlertAction.Create(L10n.T("Tap Once", "Нажать один раз"), UIAlertActionStyle.Default, _ =>
         {
             string key = (alert.TextFields?[0].Text ?? "").Trim();
             if (!string.IsNullOrEmpty(key))
@@ -1091,7 +1183,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
                 if (!_pinned) HidePanel();
             }
         }));
-        alert.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+        alert.AddAction(UIAlertAction.Create(L10n.T("Cancel", "Отмена"), UIAlertActionStyle.Cancel, null));
         PresentViewController(alert, true, null);
     }
 }
