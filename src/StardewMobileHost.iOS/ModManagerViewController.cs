@@ -594,20 +594,20 @@ internal sealed class LogViewerViewController : UIViewController
         if (File.Exists(HostLogger.LogPath))
             sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
 
-        string smapiLog = Path.Combine(HostLogger.DocumentsDir, "ErrorLogs", "SMAPI-latest.txt");
-        if (File.Exists(smapiLog))
+        if (File.Exists(HostLogger.PrevLogPath))
         {
-            sb.AppendLine("=== SMAPI-latest.txt ===");
-            var lines = File.ReadAllLines(smapiLog);
-            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 120)))
+            sb.AppendLine("=== PREVIOUS HOST LOG (tail) ===");
+            var lines = File.ReadAllLines(HostLogger.PrevLogPath);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 80)))
                 sb.AppendLine(l);
         }
 
-        if (File.Exists(HostLogger.PrevLogPath))
+        string smapiLog = Path.Combine(HostLogger.DocumentsDir, "ErrorLogs", "SMAPI-latest.txt");
+        if (File.Exists(smapiLog))
         {
-            sb.AppendLine("=== PREVIOUS HOST LOG ===");
-            var lines = File.ReadAllLines(HostLogger.PrevLogPath);
-            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 60)))
+            sb.AppendLine("=== SMAPI-latest.txt (tail) ===");
+            var lines = File.ReadAllLines(smapiLog);
+            foreach (var l in lines.Skip(Math.Max(0, lines.Length - 120)))
                 sb.AppendLine(l);
         }
         return sb.ToString();

@@ -16,8 +16,8 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.7.2";
-    internal const string BundledSmapiVersion = "4.5.2-ios.5";
+    internal const string HostVersion = "0.7.3";
+    internal const string BundledSmapiVersion = "4.5.2-ios.6";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 
     public override UIWindow? Window { get; set; }
@@ -95,6 +95,14 @@ public class Program : UIApplicationDelegate
 
             Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
             File.WriteAllText(markerPath, BundledSmapiVersion);
+
+            // Clear SMAPI rewrite-cache on SMAPI upgrade so previously skipped mods (e.g. SVE) are cleanly rewritten
+            string rewriteCacheDir = Path.Combine(HostLogger.DocumentsDir, ".smapi", "rewrite-cache");
+            if (Directory.Exists(rewriteCacheDir))
+            {
+                try { Directory.Delete(rewriteCacheDir, recursive: true); } catch { }
+            }
+
             HostLogger.Log($"[SMAPI] Auto-installed bundled SMAPI {BundledSmapiVersion} into Documents/GameData/.");
         }
         catch (Exception ex)

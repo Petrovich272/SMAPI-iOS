@@ -151,6 +151,7 @@ internal static class HarmonyNativeBridge
         lock (RootedReplacements)
             RootedReplacements.Add(replacement);
 
+        HostLogger.Log($"[HarmonyEngine] Detouring {original.DeclaringType?.FullName}.{original.Name}...");
         int rc = NativeDetour(origPtr, replPtr);
         if (rc != 0)
         {
