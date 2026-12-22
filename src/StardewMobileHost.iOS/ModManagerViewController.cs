@@ -16,6 +16,7 @@ internal sealed class InstalledModEntry
     public string Author { get; set; } = "";
     public string? ConfigPath { get; set; }
     public bool IsEnabled { get; set; }
+    public int SubModCount { get; set; } = 1;
 }
 
 internal static class ModDirectoryService
@@ -39,28 +40,40 @@ internal static class ModDirectoryService
             if (string.IsNullOrEmpty(folderName) || folderName.Equals(".smapi", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            string? manifestPath = FindFile(dir, "manifest.json");
+            var manifests = FindAllFiles(dir, "manifest.json");
             // Ignore empty/orphan folders that have no manifest.json (prevents ghost duplicate entries)
-            if (manifestPath == null)
+            if (manifests.Count == 0)
                 continue;
 
             bool enabled = !folderName.StartsWith('.');
             string cleanName = enabled ? folderName : folderName.TrimStart('.');
-            string? configPath = FindFile(dir, "config.json");
+            string? directManifest = File.Exists(Path.Combine(dir, "manifest.json"))
+                ? Path.Combine(dir, "manifest.json")
+                : null;
+            string? configPath = FindBestConfig(dir, manifests);
 
             string name = cleanName;
             string version = "";
             string author = "";
 
+            // For multi-component mod packs (e.g. Stardew Valley Expanded with [CP]/[FTM]/Code subfolders),
+            // keep the pack folder name as DisplayName and read Version/Author from the primary manifest.
+            string chosenManifest = directManifest
+                ?? manifests.FirstOrDefault(m => Path.GetFileName(Path.GetDirectoryName(m) ?? "").StartsWith("[CP]", StringComparison.OrdinalIgnoreCase))
+                ?? manifests[0];
+
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath), new JsonDocumentOptions
+                using var doc = JsonDocument.Parse(File.ReadAllText(chosenManifest), new JsonDocumentOptions
                 {
                     CommentHandling = JsonCommentHandling.Skip,
                     AllowTrailingCommas = true
                 });
-                if (doc.RootElement.TryGetProperty("Name", out var n) && n.ValueKind == JsonValueKind.String)
-                    name = n.GetString() ?? cleanName;
+                if (directManifest != null || manifests.Count == 1)
+                {
+                    if (doc.RootElement.TryGetProperty("Name", out var n) && n.ValueKind == JsonValueKind.String)
+                        name = n.GetString() ?? cleanName;
+                }
                 if (doc.RootElement.TryGetProperty("Version", out var v) && v.ValueKind == JsonValueKind.String)
                     version = v.GetString() ?? "";
                 if (doc.RootElement.TryGetProperty("Author", out var a) && a.ValueKind == JsonValueKind.String)
@@ -76,7 +89,8 @@ internal static class ModDirectoryService
                 Version = version,
                 Author = author,
                 ConfigPath = configPath,
-                IsEnabled = enabled
+                IsEnabled = enabled,
+                SubModCount = manifests.Count
             });
         }
 
@@ -173,6 +187,34 @@ internal static class ModDirectoryService
             return Directory.EnumerateFiles(dir, fileName, SearchOption.AllDirectories).FirstOrDefault();
         }
         catch { return null; }
+    }
+
+    private static List<string> FindAllFiles(string dir, string fileName)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(dir, fileName, SearchOption.AllDirectories)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch { return new List<string>(); }
+    }
+
+    private static string? FindBestConfig(string dir, List<string> manifests)
+    {
+        string direct = Path.Combine(dir, "config.json");
+        if (File.Exists(direct)) return direct;
+
+        // Prefer [CP] config.json for multi-component packs like Stardew Valley Expanded
+        var cpManifest = manifests.FirstOrDefault(m =>
+            Path.GetFileName(Path.GetDirectoryName(m) ?? "").StartsWith("[CP]", StringComparison.OrdinalIgnoreCase));
+        if (cpManifest != null)
+        {
+            string cpCfg = Path.Combine(Path.GetDirectoryName(cpManifest)!, "config.json");
+            if (File.Exists(cpCfg)) return cpCfg;
+        }
+
+        return FindFile(dir, "config.json");
     }
 }
 

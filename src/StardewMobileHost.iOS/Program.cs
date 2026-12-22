@@ -5,6 +5,8 @@ using System.Runtime.Loader;
 using CoreGraphics;
 using Foundation;
 using Microsoft.Xna.Framework;
+using SharpCompress.Archives;
+using SharpCompress.Common;
 using StardewMobile.AndroidShim;
 using UIKit;
 using UniformTypeIdentifiers;
@@ -14,7 +16,7 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.7.1";
+    internal const string HostVersion = "0.7.2";
     internal const string BundledSmapiVersion = "4.5.2-ios.5";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 
@@ -577,7 +579,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         {
             if (row == _mods.Count)
             {
-                return MakeActionCell(tableView, "Добавить мод (.zip)", "plus.circle.fill", UIColor.SystemBlue);
+                return MakeActionCell(tableView, "Добавить мод (.zip / .7z / .rar)", "plus.circle.fill", UIColor.SystemBlue);
             }
 
             var mod = _mods[row];
@@ -592,6 +594,7 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
             var metaParts = new List<string>();
             if (!string.IsNullOrEmpty(mod.Version)) metaParts.Add($"v{mod.Version}");
             if (!string.IsNullOrEmpty(mod.Author)) metaParts.Add(mod.Author);
+            if (mod.SubModCount > 1) metaParts.Add($"{mod.SubModCount} комп.");
             if (mod.ConfigPath != null) metaParts.Add("config.json");
             cell.DetailTextLabel.Text = string.Join(" · ", metaParts);
             cell.DetailTextLabel.TextColor = UIColor.SecondaryLabel;
@@ -822,12 +825,41 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
         Directory.CreateDirectory(gameDataDir);
         Directory.CreateDirectory(modsDir);
 
+        var fi = new FileInfo(zipPath);
+        if (!fi.Exists || fi.Length == 0)
+            throw new InvalidOperationException($"Файл «{zipName}» пустой (0 байт). Дождитесь завершения загрузки и попробуйте снова.");
+
+        byte[] header = new byte[Math.Min(16, (int)fi.Length)];
+        using (var fs = File.OpenRead(zipPath))
+            fs.Read(header, 0, header.Length);
+
+        bool isZip = header.Length >= 2 && header[0] == (byte)'P' && header[1] == (byte)'K';
+        bool is7z = header.Length >= 6 && header[0] == 0x37 && header[1] == 0x7A && header[2] == 0xBC && header[3] == 0xAF && header[4] == 0x27 && header[5] == 0x1C;
+        bool isRar = header.Length >= 4 && header[0] == (byte)'R' && header[1] == (byte)'a' && header[2] == (byte)'r' && header[3] == (byte)'!';
+        string hdrText = System.Text.Encoding.ASCII.GetString(header).TrimStart();
+        if (hdrText.StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
+            hdrText.StartsWith("<!DOC", StringComparison.OrdinalIgnoreCase) ||
+            hdrText.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Файл «{zipName}» — это HTML-страница, а не архив мода. Скачайте файл заново с Nexus Mods.");
+        }
+
+        if (is7z || isRar || !isZip)
+        {
+            return ImportNonZipArchive(zipPath, zipName, modsDir, gameDataDir, is7z, isRar, onProgress);
+        }
+
         bool isAndroidPkg;
         List<string> entries;
-        using (var probe = ZipFile.OpenRead(zipPath))
+        try
         {
+            using var probe = ZipFile.OpenRead(zipPath);
             isAndroidPkg = AndroidApkImporter.IsAndroidPackage(probe);
             entries = probe.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+        }
+        catch (InvalidDataException)
+        {
+            throw new InvalidOperationException($"ZIP-архив «{zipName}» повреждён или скачан не полностью ({fi.Length / 1024} КБ). Попробуйте скачать его заново.");
         }
 
         if (isAndroidPkg)
@@ -882,6 +914,54 @@ internal sealed class NativeLauncherViewController : UITableViewController, IUID
 
         ZipFile.ExtractToDirectory(zipPath, gameDataDir, overwriteFiles: true);
         return $"Архив «{zipName}» распакован в GameData.";
+    }
+
+    private static string ImportNonZipArchive(
+        string archivePath,
+        string archiveName,
+        string modsDir,
+        string gameDataDir,
+        bool is7z,
+        bool isRar,
+        Action<string>? onProgress)
+    {
+        string fmt = is7z ? "7z" : isRar ? "RAR" : "архива";
+        onProgress?.Invoke($"Распаковка {fmt} ({archiveName})…");
+
+        try
+        {
+            using var archive = ArchiveFactory.Open(archivePath);
+            var fileEntries = archive.Entries.Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key)).ToList();
+            var names = fileEntries.Select(e => e.Key!.Replace('\\', '/').TrimStart('/')).ToList();
+
+            bool hasManifest = names.Any(n =>
+                n.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
+                n.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase));
+            bool rootManifest = names.Any(n => n.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+
+            string baseDest = hasManifest
+                ? (rootManifest ? Path.Combine(modsDir, Path.GetFileNameWithoutExtension(archiveName)) : modsDir)
+                : gameDataDir;
+            Directory.CreateDirectory(baseDest);
+
+            foreach (var entry in fileEntries)
+            {
+                string rel = entry.Key!.Replace('\\', '/').TrimStart('/');
+                if (rel.Contains("..")) continue;
+                string destPath = Path.Combine(baseDest, rel.Replace('/', Path.DirectorySeparatorChar));
+                string? destDir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+                entry.WriteToFile(destPath, new ExtractionOptions { Overwrite = true, ExtractFullPath = false });
+            }
+
+            return hasManifest
+                ? $"Установлен мод из «{archiveName}» ({fmt.ToUpperInvariant()})."
+                : $"Архив «{archiveName}» распакован.";
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"Не удалось открыть «{archiveName}» ({ex.Message}). Убедитесь, что файл полностью скачан и является архивом .zip / .7z / .rar.");
+        }
     }
 }
 

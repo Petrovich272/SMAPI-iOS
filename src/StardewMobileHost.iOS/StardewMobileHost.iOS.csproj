@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationTitle>StardewMobile</ApplicationTitle>
     <ApplicationId>com.stardewmobile.ios.smapi</ApplicationId>
-    <ApplicationVersion>10</ApplicationVersion>
-    <ApplicationDisplayVersion>0.7.1</ApplicationDisplayVersion>
+    <ApplicationVersion>11</ApplicationVersion>
+    <ApplicationDisplayVersion>0.7.2</ApplicationDisplayVersion>
 
     <!-- Hybrid 0% JIT Mono Interpreter: keeps BCL AOT-fast while allowing dynamic IL / SMAPI / Mods -->
     <UseInterpreter>true</UseInterpreter>
@@ -28,6 +28,7 @@
     <PackageReference Include="SkiaSharp" Version="2.88.9" />
     <PackageReference Include="Microsoft.Maui.Graphics" Version="8.0.100" />
     <PackageReference Include="Microsoft.Maui.Essentials" Version="8.0.100" />
+    <PackageReference Include="SharpCompress" Version="0.38.0" />
   </ItemGroup>
 
   <ItemGroup>
