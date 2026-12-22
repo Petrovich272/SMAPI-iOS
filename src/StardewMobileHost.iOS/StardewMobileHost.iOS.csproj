@@ -10,7 +10,6 @@
     <ApplicationId>com.stardewmobile.ios.smapi</ApplicationId>
     <ApplicationVersion>21</ApplicationVersion>
     <ApplicationDisplayVersion>0.9.0</ApplicationDisplayVersion>
-    <XSAppIconAssets>Assets.xcassets/AppIcon.appiconset</XSAppIconAssets>
 
     <!-- Hybrid 0% JIT Mono Interpreter: keeps BCL AOT-fast while allowing dynamic IL / SMAPI / Mods -->
     <UseInterpreter>true</UseInterpreter>
@@ -35,7 +34,11 @@
   <ItemGroup>
     <ProjectReference Include="..\StardewMobile.AndroidShim\StardewMobile.AndroidShim.csproj" />
     <BundleResource Include="Resources\SMAPI-iOS.zip" />
-    <ImageAsset Include="Assets.xcassets\**\*" Visible="false" />
+    <BundleResource Include="Assets.xcassets\AppIcon.appiconset\icon-120.png" Link="AppIcon60x60@2x.png" />
+    <BundleResource Include="Assets.xcassets\AppIcon.appiconset\icon-180.png" Link="AppIcon60x60@3x.png" />
+    <BundleResource Include="Assets.xcassets\AppIcon.appiconset\icon-152.png" Link="AppIcon76x76@2x~ipad.png" />
+    <BundleResource Include="Assets.xcassets\AppIcon.appiconset\icon-167.png" Link="AppIcon83.5x83.5@2x~ipad.png" />
+    <BundleResource Include="Assets.xcassets\AppIcon.appiconset\icon-1024.png" Link="AppIcon1024x1024.png" />
   </ItemGroup>
 
   <!-- Compile native 0% JIT Mono 10 Interpreter Harmony Engine into a static archive linked into the iOS host -->
