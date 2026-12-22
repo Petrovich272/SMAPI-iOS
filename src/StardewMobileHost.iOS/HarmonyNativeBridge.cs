@@ -192,7 +192,6 @@ internal static class HarmonyNativeBridge
         lock (RootedReplacements)
             RootedReplacements.Add(replacement);
 
-        HostLogger.Log($"[HarmonyEngine] Detouring {original.DeclaringType?.FullName}.{original.Name}...");
         int rc = NativeDetour(origPtr, replPtr);
         if (rc != 0)
         {
@@ -200,7 +199,9 @@ internal static class HarmonyNativeBridge
             HostLogger.Log($"[HarmonyEngine] Detour FAILED (rc={rc}) for {original.DeclaringType?.FullName}.{original.Name}: {err}");
             throw new InvalidOperationException($"smapi_ios_harmony_detour failed (rc={rc}): {err}");
         }
-        HostLogger.Log($"[HarmonyEngine] Detour OK ({original.DeclaringType?.Name}.{original.Name}, total={NativeGetDetourCount()})");
+        int total = NativeGetDetourCount();
+        if (total <= 10 || total % 25 == 0)
+            HostLogger.Log($"[HarmonyEngine] Active detours: {total} (last: {original.DeclaringType?.Name}.{original.Name})");
     }
 
     private static void UndetourMethod(MethodBase original)

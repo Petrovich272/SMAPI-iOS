@@ -31,6 +31,7 @@ extern const char *mono_error_get_message(void *mono_error);
 // ---- .NET 10.0.0 (v10.0.0) interp.h / interp-internals.h / mintops.def ABI ----
 #define SMAPI_INTERP_OPT_INLINE   0x01
 #define SMAPI_INTERP_OPT_TIERING  0x10
+#define SMAPI_INTERP_OPT_SSA      0x80
 
 // Exact InterpMethod arm64 offsets from dotnet/runtime v10.0.0 interp-internals.h
 #define SMAPI_IM_OFF_METHOD       0x00u
@@ -201,12 +202,15 @@ static inline void wrI32(void *base, uint32_t off, int32_t v) {
 }
 
 // Runs BEFORE main() / mono_jit_init() / mono_interp_init()!
-// Disables INTERP_OPT_TIERING (eliminates patchpoint crashes) and INTERP_OPT_INLINE
-// (prevents Mono Interpreter from inlining Harmony target methods before patching).
+// Disables:
+//   - INTERP_OPT_TIERING (0x10): eliminates patchpoint crashes
+//   - INTERP_OPT_INLINE  (0x01): prevents inlining Harmony target methods before patching
+//   - INTERP_OPT_SSA     (0x80): avoids Mono 10 transform-opt.c SSA NULL-deref (SIGSEGV) on
+//     Harmony DMDCecilGenerator methods with dead leave/endfinally blocks (e.g. Utility.canGrabSomethingFromHere)
 __attribute__((constructor))
 static void smapi_ios_harmony_early_ctor(void) {
     int before = mono_interp_opt;
-    int after = before & ~(SMAPI_INTERP_OPT_TIERING | SMAPI_INTERP_OPT_INLINE);
+    int after = before & ~(SMAPI_INTERP_OPT_TIERING | SMAPI_INTERP_OPT_INLINE | SMAPI_INTERP_OPT_SSA);
     mono_interp_opt = after;
     gEarlyOptBefore = before;
     gEarlyOptAfter = after;
@@ -352,16 +356,6 @@ int smapi_ios_harmony_detour(void *orig_method, void *repl_method) {
     void *repl_im = mono_interp_get_imethod(repl_method);
     int preErr = 0;
 
-    if (gActiveCount >= 36) {
-        char tb[256];
-        snprintf(tb, sizeof(tb), "[H-TRACE] get_imethod orig=%p repl=%p origT=%d replT=%d codeType=%d",
-                 orig_im, repl_im,
-                 orig_im ? rdI32(orig_im, SMAPI_IM_OFF_TRANSFORMED) : -1,
-                 repl_im ? rdI32(repl_im, SMAPI_IM_OFF_TRANSFORMED) : -1,
-                 orig_im ? rdI32(orig_im, SMAPI_IM_OFF_CODE_TYPE) : -1);
-        appendNativeLog(tb);
-    }
-
     if (!orig_im || !repl_im || orig_im == repl_im) {
         snprintf(gLastError, sizeof(gLastError), "mono_interp_get_imethod returned NULL or identical imethod");
         preErr = -1;
@@ -385,17 +379,10 @@ int smapi_ios_harmony_detour(void *orig_method, void *repl_method) {
                      "Signature mismatch: orig(params=%u,this=%u) vs repl(params=%u,this=%u)",
                      origParams, origThis, replParams, replThis);
             preErr = -5;
-        } else {
-            if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transform repl...");
-            if (ensureTransformedGcUnsafe(repl_im, "repl") != 0) {
-                preErr = -4;
-            } else {
-                if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transform orig...");
-                if (!alreadyActive && ensureTransformedGcUnsafe(orig_im, "orig") != 0) {
-                    preErr = -4;
-                }
-            }
-            if (gActiveCount >= 36) appendNativeLog("[H-TRACE] transforms done.");
+        } else if (ensureTransformedGcUnsafe(repl_im, "repl") != 0) {
+            preErr = -4;
+        } else if (!alreadyActive && ensureTransformedGcUnsafe(orig_im, "orig") != 0) {
+            preErr = -4;
         }
     }
 
