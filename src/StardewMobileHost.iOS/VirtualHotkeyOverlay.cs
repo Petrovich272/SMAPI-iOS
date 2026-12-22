@@ -7,13 +7,15 @@ using UIKit;
 
 namespace StardewMobileHost.iOS;
 
+internal sealed record HotkeyEntry(string KeyTitle, string Subtitle, string SButtonExpr, bool IsCustom);
+
 /// <summary>
 /// Native Apple HIG floating hotkey HUD for iOS SMAPI:
-/// - Keys-only in-game overlay (no mod toggling while inside a live world)
-/// - Translucent SystemMaterialDark frosted glass with subtle hairline borders & SF Symbols
-/// - Freely draggable trigger pill & HUD window, plus smooth corner drag-to-resize
-/// - Auto-detects hotkeys from enabled Mods/*/config.json (only real mods with manifest.json)
-/// - Compact collapsible settings strip (button scale, opacity, Music.xwb mute & track info)
+/// - Shows ONLY real keybinds detected from enabled Mods/*/config.json (+ user-added custom keys)
+/// - Supports top-level keybinds (CJB Cheats Menu, CJB Item Spawner, UI Info Suite 2)
+///   AND nested Controls/Keys objects (Lookup Anything, Chests Anywhere, Automate, Tractor Mod, TimeSpeed)
+/// - Supports multi-key chords like "LeftControl + P"
+/// - Clean translucent SystemMaterialDark frosted glass with SF Symbols, drag & corner resize
 /// </summary>
 internal static class VirtualHotkeyOverlay
 {
@@ -42,41 +44,93 @@ internal static class VirtualHotkeyOverlay
             win.RootViewController = new HotkeyOverlayViewController();
             win.Hidden = false;
             _overlayWindow = win;
-            HostLogger.Log("[HotkeyOverlay] Native iOS hotkey HUD installed.");
+            HostLogger.Log("[HotkeyOverlay] Native iOS dynamic-binds HUD installed.");
         });
     }
 
-    public static bool SendKeyTap(string sButtonName)
+    public static bool SendKeyTap(string sButtonExpr)
     {
         try
         {
             if (!EnsureBridgeResolved())
             {
-                HostLogger.Log($"[HotkeyOverlay] VirtualInputBridge not ready yet for '{sButtonName}'.");
+                HostLogger.Log($"[HotkeyOverlay] VirtualInputBridge not ready yet for '{sButtonExpr}'.");
                 return false;
             }
 
-            if (!Enum.TryParse(_sButtonType!, sButtonName, ignoreCase: true, out object? enumVal) || enumVal == null)
+            // Support combos like "LeftControl + P" as well as single keys like "P"
+            var parts = sButtonExpr.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var enumVals = new List<object>();
+            foreach (var part in parts)
             {
-                HostLogger.Log($"[HotkeyOverlay] Unknown SButton '{sButtonName}'.");
-                return false;
+                if (!TryParseSButton(part, out object? val) || val == null)
+                {
+                    HostLogger.Log($"[HotkeyOverlay] Unknown SButton '{part}' in '{sButtonExpr}'.");
+                    return false;
+                }
+                enumVals.Add(val);
             }
 
-            _overrideButtonMethod!.Invoke(null, new[] { enumVal, (object)true });
-            HostLogger.Log($"[HotkeyOverlay] KeyDown -> SButton.{enumVal}");
+            if (enumVals.Count == 0) return false;
+
+            foreach (var val in enumVals)
+                _overrideButtonMethod!.Invoke(null, new[] { val, (object)true });
+            HostLogger.Log($"[HotkeyOverlay] KeyDown -> {string.Join("+", enumVals)}");
 
             Task.Delay(110).ContinueWith(_ =>
             {
-                try { _overrideButtonMethod?.Invoke(null, new[] { enumVal, (object)false }); }
-                catch { }
+                for (int i = enumVals.Count - 1; i >= 0; i--)
+                {
+                    try { _overrideButtonMethod?.Invoke(null, new[] { enumVals[i], (object)false }); }
+                    catch { }
+                }
             });
             return true;
         }
         catch (Exception ex)
         {
-            HostLogger.Log($"[HotkeyOverlay] SendKeyTap({sButtonName}) error: {ex.InnerException?.Message ?? ex.Message}");
+            HostLogger.Log($"[HotkeyOverlay] SendKeyTap({sButtonExpr}) error: {ex.InnerException?.Message ?? ex.Message}");
             return false;
         }
+    }
+
+    internal static bool IsValidSButtonExpr(string expr)
+    {
+        if (string.IsNullOrWhiteSpace(expr) || expr.Equals("None", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        EnsureBridgeResolved();
+        var parts = expr.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 || parts.Length > 3) return false;
+
+        foreach (var part in parts)
+        {
+            if (_sButtonType != null)
+            {
+                if (!TryParseSButton(part, out _)) return false;
+            }
+            else
+            {
+                // Fallback heuristic if SMAPI hasn't loaded yet
+                if (part.Length == 0 || part.Length > 18 || part.Contains(' ')) return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool TryParseSButton(string token, out object? enumVal)
+    {
+        enumVal = null;
+        if (_sButtonType == null || string.IsNullOrWhiteSpace(token)) return false;
+        if (int.TryParse(token, out _)) return false; // Avoid raw integer values parsing as arbitrary enum numbers
+        if (Enum.TryParse(_sButtonType, token, ignoreCase: true, out object? parsed) && parsed != null)
+        {
+            if (string.Equals(parsed.ToString(), "None", StringComparison.OrdinalIgnoreCase))
+                return false;
+            enumVal = parsed;
+            return true;
+        }
+        return false;
     }
 
     private static bool EnsureBridgeResolved()
@@ -98,13 +152,15 @@ internal static class VirtualHotkeyOverlay
         return true;
     }
 
-    public static List<(string KeyTitle, string ModHint, string SButton)> DetectInstalledModHotkeys()
+    public static List<HotkeyEntry> DetectInstalledModHotkeys()
     {
-        var result = new List<(string, string, string)>();
-        var seenButtons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<HotkeyEntry>();
+        var seenExprs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
+            EnsureBridgeResolved();
+
             foreach (var mod in ModDirectoryService.ScanMods())
             {
                 if (!mod.IsEnabled || string.IsNullOrEmpty(mod.ConfigPath) || !File.Exists(mod.ConfigPath))
@@ -112,8 +168,6 @@ internal static class VirtualHotkeyOverlay
 
                 try
                 {
-                    string shortMod = mod.DisplayName.Length > 11 ? mod.DisplayName[..10] + "…" : mod.DisplayName;
-
                     using var doc = JsonDocument.Parse(File.ReadAllText(mod.ConfigPath), new JsonDocumentOptions
                     {
                         CommentHandling = JsonCommentHandling.Skip,
@@ -121,23 +175,15 @@ internal static class VirtualHotkeyOverlay
                     });
                     if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
 
-                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    var modBinds = new List<(string PropName, string Expr)>();
+                    ExtractKeybindsFromObject(doc.RootElement, insideControlsSection: false, modBinds);
+
+                    string shortMod = Truncate(mod.DisplayName, 14);
+                    foreach (var (propName, expr) in modBinds)
                     {
-                        if (!prop.Name.Contains("Key", StringComparison.OrdinalIgnoreCase) &&
-                            !prop.Name.Contains("Button", StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        if (prop.Value.ValueKind != JsonValueKind.String) continue;
-
-                        string raw = (prop.Value.GetString() ?? "").Trim();
-                        if (string.IsNullOrEmpty(raw) || raw.Equals("None", StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        string firstKey = raw.Split(',', '+')[0].Trim();
-                        if (firstKey.Length == 0 || firstKey.Length > 14) continue;
-                        if (seenButtons.Add(firstKey))
-                        {
-                            result.Add((firstKey, shortMod, firstKey));
-                        }
+                        if (!seenExprs.Add(expr)) continue;
+                        string subtitle = modBinds.Count == 1 ? shortMod : Truncate(CleanPropLabel(propName), 14);
+                        result.Add(new HotkeyEntry(FormatKeyTitle(expr), subtitle, expr, IsCustom: false));
                     }
                 }
                 catch { }
@@ -147,6 +193,96 @@ internal static class VirtualHotkeyOverlay
 
         return result;
     }
+
+    private static void ExtractKeybindsFromObject(JsonElement obj, bool insideControlsSection, List<(string PropName, string Expr)> output)
+    {
+        foreach (var prop in obj.EnumerateObject())
+        {
+            string name = prop.Name;
+            if (prop.Value.ValueKind == JsonValueKind.Object)
+            {
+                bool isControlsObj = insideControlsSection ||
+                    name.Contains("Control", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Key", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("Bind", StringComparison.OrdinalIgnoreCase);
+                if (isControlsObj)
+                    ExtractKeybindsFromObject(prop.Value, insideControlsSection: true, output);
+                continue;
+            }
+
+            if (prop.Value.ValueKind != JsonValueKind.String)
+                continue;
+
+            bool nameLooksLikeBind = insideControlsSection ||
+                name.Contains("Key", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Button", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Bind", StringComparison.OrdinalIgnoreCase);
+            if (!nameLooksLikeBind)
+                continue;
+
+            string raw = (prop.Value.GetString() ?? "").Trim();
+            if (string.IsNullOrEmpty(raw) || raw.Equals("None", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // KeybindList may list comma-separated alternatives, e.g. "P, LeftShoulder" -> prefer first non-controller bind
+            var alternatives = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string? picked = null;
+            foreach (var alt in alternatives)
+            {
+                if (!IsValidSButtonExpr(alt)) continue;
+                bool isController = alt.Contains("Controller", StringComparison.OrdinalIgnoreCase) ||
+                    alt.Contains("DPad", StringComparison.OrdinalIgnoreCase) ||
+                    alt.Contains("Stick", StringComparison.OrdinalIgnoreCase) ||
+                    alt.Contains("Trigger", StringComparison.OrdinalIgnoreCase) ||
+                    alt.Contains("Shoulder", StringComparison.OrdinalIgnoreCase);
+                if (!isController)
+                {
+                    picked = NormalizeExpr(alt);
+                    break;
+                }
+                picked ??= NormalizeExpr(alt);
+            }
+
+            if (!string.IsNullOrEmpty(picked))
+                output.Add((name, picked));
+        }
+    }
+
+    private static string NormalizeExpr(string expr)
+    {
+        var parts = expr.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return string.Join("+", parts);
+    }
+
+    private static string FormatKeyTitle(string expr)
+    {
+        return expr
+            .Replace("LeftControl", "Ctrl", StringComparison.OrdinalIgnoreCase)
+            .Replace("RightControl", "Ctrl", StringComparison.OrdinalIgnoreCase)
+            .Replace("LeftShift", "Shift", StringComparison.OrdinalIgnoreCase)
+            .Replace("RightShift", "Shift", StringComparison.OrdinalIgnoreCase)
+            .Replace("LeftAlt", "Alt", StringComparison.OrdinalIgnoreCase)
+            .Replace("RightAlt", "Alt", StringComparison.OrdinalIgnoreCase)
+            .Replace("Escape", "Esc", StringComparison.OrdinalIgnoreCase)
+            .Replace("OemTilde", "~", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string CleanPropLabel(string propName)
+    {
+        string s = propName;
+        foreach (string suffix in new[] { "Keybind", "Hotkey", "Button", "Key" })
+        {
+            if (s.Length > suffix.Length && s.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[..^suffix.Length];
+                break;
+            }
+        }
+        return string.IsNullOrWhiteSpace(s) ? propName : s;
+    }
+
+    private static string Truncate(string text, int maxLen) =>
+        text.Length <= maxLen ? text : text[..(maxLen - 1)] + "…";
 }
 
 internal sealed class PassthroughOverlayWindow : UIWindow
@@ -166,6 +302,7 @@ internal sealed class PassthroughOverlayWindow : UIWindow
 internal sealed class HotkeyOverlayViewController : UIViewController
 {
     private const string PrefPrefix = "smapi_overlay_v6_";
+    private const string CustomKeysPrefKey = "smapi_overlay_custom_keys_v6";
 
     private UIVisualEffectView _triggerPill = null!;
     private UIView _panelContainer = null!;
@@ -177,6 +314,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private UIView _settingsDrawer = null!;
     private NSLayoutConstraint _settingsHeightConstraint = null!;
     private UIScrollView _hotkeysScroll = null!;
+    private UILabel _emptyStateLabel = null!;
     private UIView _resizeHandle = null!;
 
     private UILabel _scaleValueLbl = null!;
@@ -186,7 +324,8 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private UISlider _alphaSlider = null!;
 
     private readonly List<UIView> _hotkeyButtons = new();
-    private List<(string KeyTitle, string ModHint, string SButton)> _cachedModHotkeys = new();
+    private List<HotkeyEntry> _cachedModHotkeys = new();
+    private List<HotkeyEntry> _customHotkeys = new();
 
     private bool _panelVisible;
     private bool _pinned;
@@ -195,32 +334,6 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private float _panelAlpha = 0.96f;
     private CGRect _panelFrame;
     private bool _initialLayoutDone;
-
-    private static readonly (string Label, string Key)[] DefaultHotkeys =
-    {
-        ("P", "P"),
-        ("I", "I"),
-        ("F1", "F1"),
-        ("F2", "F2"),
-        ("F3", "F3"),
-        ("F4", "F4"),
-        ("F5", "F5"),
-        ("Esc", "Escape"),
-        ("Tab", "Tab"),
-        ("E", "E"),
-        ("B", "B"),
-        ("K", "K"),
-        ("L", "L"),
-        ("R", "R"),
-        ("T", "T"),
-        ("U", "U"),
-        ("V", "V"),
-        ("G", "G"),
-        ("Space", "Space"),
-        ("Enter", "Enter"),
-        ("Shift", "LeftShift"),
-        ("Ctrl", "LeftControl")
-    };
 
     public override void ViewDidLoad()
     {
@@ -238,6 +351,39 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         if (sc >= 0.75f && sc <= 1.50f) _buttonScale = sc;
         float al = ud.FloatForKey(PrefPrefix + "alpha");
         if (al >= 0.45f && al <= 1.00f) _panelAlpha = al;
+
+        _customHotkeys.Clear();
+        string? rawCustom = ud.StringForKey(CustomKeysPrefKey);
+        if (!string.IsNullOrEmpty(rawCustom))
+        {
+            try
+            {
+                var items = JsonSerializer.Deserialize<List<SavedCustomKey>>(rawCustom);
+                if (items != null)
+                {
+                    foreach (var it in items)
+                    {
+                        if (!string.IsNullOrWhiteSpace(it.Expr))
+                            _customHotkeys.Add(new HotkeyEntry(it.Expr, it.Label ?? "", it.Expr, IsCustom: true));
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void SaveCustomKeys()
+    {
+        var ud = NSUserDefaults.StandardUserDefaults;
+        var list = _customHotkeys.Select(k => new SavedCustomKey { Expr = k.SButtonExpr, Label = k.Subtitle }).ToList();
+        ud.SetString(JsonSerializer.Serialize(list), CustomKeysPrefKey);
+        ud.Synchronize();
+    }
+
+    private sealed class SavedCustomKey
+    {
+        public string Expr { get; set; } = "";
+        public string? Label { get; set; }
     }
 
     private void SavePrefs()
@@ -309,7 +455,6 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
         var content = _panelBlur.ContentView;
 
-        // Clean draggable top bar with centered iOS grabber capsule
         _headerBar = new UIView
         {
             BackgroundColor = UIColor.Clear,
@@ -364,11 +509,9 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         _headerBar.AddSubview(sep);
         content.AddSubview(_headerBar);
 
-        // Collapsible inline settings drawer (hidden by default)
         _settingsDrawer = BuildSettingsDrawer();
         content.AddSubview(_settingsDrawer);
 
-        // Adaptive multi-row keycap scroll view
         _hotkeysScroll = new UIScrollView
         {
             ShowsVerticalScrollIndicator = true,
@@ -377,7 +520,18 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         };
         content.AddSubview(_hotkeysScroll);
 
-        // Subtle bottom-right resize handle
+        _emptyStateLabel = new UILabel
+        {
+            Text = "Нет клавиш от модов\nБинды появятся автоматически из config.json модов\nили нажмите + чтобы добавить вручную",
+            TextColor = UIColor.FromWhiteAlpha(1f, 0.48f),
+            Font = UIFont.SystemFontOfSize(12.5f),
+            TextAlignment = UITextAlignment.Center,
+            Lines = 0,
+            Hidden = true,
+            TranslatesAutoresizingMaskIntoConstraints = false
+        };
+        content.AddSubview(_emptyStateLabel);
+
         _resizeHandle = new UIView
         {
             BackgroundColor = UIColor.Clear,
@@ -447,6 +601,11 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             _hotkeysScroll.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -10),
             _hotkeysScroll.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -18),
 
+            _emptyStateLabel.CenterXAnchor.ConstraintEqualTo(_hotkeysScroll.CenterXAnchor),
+            _emptyStateLabel.CenterYAnchor.ConstraintEqualTo(_hotkeysScroll.CenterYAnchor),
+            _emptyStateLabel.LeadingAnchor.ConstraintGreaterThanOrEqualTo(_hotkeysScroll.LeadingAnchor, 12),
+            _emptyStateLabel.TrailingAnchor.ConstraintLessThanOrEqualTo(_hotkeysScroll.TrailingAnchor, -12),
+
             _resizeHandle.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor, -2),
             _resizeHandle.BottomAnchor.ConstraintEqualTo(content.BottomAnchor, -2),
             _resizeHandle.WidthAnchor.ConstraintEqualTo(26),
@@ -485,7 +644,6 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         };
         card.AddSubview(stack);
 
-        // Row 1: Button scale
         var scaleRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
         var scaleTitle = new UILabel { Text = "Кнопки", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
         scaleTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
@@ -509,7 +667,6 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         scaleRow.AddArrangedSubview(_scaleSlider);
         scaleRow.AddArrangedSubview(_scaleValueLbl);
 
-        // Row 2: Opacity
         var alphaRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
         var alphaTitle = new UILabel { Text = "Видимость", TextColor = UIColor.FromWhiteAlpha(1f, 0.72f), Font = UIFont.SystemFontOfSize(12) };
         alphaTitle.WidthAnchor.ConstraintEqualTo(76).Active = true;
@@ -533,7 +690,6 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         alphaRow.AddArrangedSubview(_alphaSlider);
         alphaRow.AddArrangedSubview(_alphaValueLbl);
 
-        // Row 3: Music status + Reset
         var footerRow = new UIStackView { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 6, Alignment = UIStackViewAlignment.Center };
         var noteIcon = new UIImageView(Symbol("music.note", 11, UIImageSymbolWeight.Regular))
         {
@@ -617,11 +773,10 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         _settingsBtn.TintColor = _settingsOpen ? UIColor.SystemBlue : UIColor.FromWhiteAlpha(1f, 0.78f);
         _settingsBtn.BackgroundColor = _settingsOpen ? UIColor.SystemBlue.ColorWithAlpha(0.18f) : UIColor.Clear;
 
-        // If panel is too short to comfortably show settings + keys, expand height gently
-        if (_settingsOpen && _panelFrame.Height < 220)
+        if (_settingsOpen && _panelFrame.Height < 215)
         {
-            double maxH = Math.Max(220, (double)View!.Bounds.Height - (double)_panelFrame.Y - 12);
-            _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, _panelFrame.Width, Math.Min(230, maxH));
+            double maxH = Math.Max(215, (double)View!.Bounds.Height - (double)_panelFrame.Y - 12);
+            _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, _panelFrame.Width, Math.Min(225, maxH));
             ApplyPanelFrame();
         }
 
@@ -642,7 +797,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             var ud = NSUserDefaults.StandardUserDefaults;
             double pw = ud.DoubleForKey(PrefPrefix + "pw");
             double ph = ud.DoubleForKey(PrefPrefix + "ph");
-            if (pw >= 230 && ph >= 115)
+            if (pw >= 210 && ph >= 110)
             {
                 double maxW = (double)View.Bounds.Width - 16;
                 double maxH = (double)View.Bounds.Height - 16;
@@ -673,10 +828,9 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
     private void ResetDefaultFrame()
     {
-        double w = Math.Min((double)View!.Bounds.Width - 120, 420);
-        if (w < 260) w = Math.Max(230, (double)View.Bounds.Width - 24);
-        double h = Math.Min((double)View.Bounds.Height - 90, 176);
-        if (h < 130) h = 130;
+        double w = Math.Min((double)View!.Bounds.Width - 120, 340);
+        if (w < 240) w = Math.Max(220, (double)View.Bounds.Width - 24);
+        double h = 132;
         _panelFrame = new CGRect(((double)View.Bounds.Width - w) / 2.0, 54, w, h);
         ApplyPanelFrame();
     }
@@ -698,36 +852,36 @@ internal sealed class HotkeyOverlayViewController : UIViewController
 
         var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (keyTitle, modHint, sBtn) in _cachedModHotkeys)
+        foreach (var entry in _cachedModHotkeys)
         {
-            if (added.Add(sBtn))
-                _hotkeyButtons.Add(CreateKeycap(keyTitle, modHint, sBtn, isModKey: true));
+            if (added.Add(entry.SButtonExpr))
+                _hotkeyButtons.Add(CreateKeycap(entry));
         }
 
-        foreach (var (label, key) in DefaultHotkeys)
+        foreach (var entry in _customHotkeys)
         {
-            if (added.Add(key))
-                _hotkeyButtons.Add(CreateKeycap(label, null, key, isModKey: false));
+            if (added.Add(entry.SButtonExpr))
+                _hotkeyButtons.Add(CreateKeycap(entry));
         }
 
         foreach (var v in _hotkeyButtons)
             _hotkeysScroll.AddSubview(v);
 
+        _emptyStateLabel.Hidden = _hotkeyButtons.Count > 0;
         LayoutHotkeyGrid();
     }
 
     private void LayoutHotkeyGrid()
     {
-        double availW = Math.Max(160, (double)_panelFrame.Width - 20);
-        double gap = 6 * _buttonScale;
-        double tileH = 42 * _buttonScale;
+        double availW = Math.Max(150, (double)_panelFrame.Width - 20);
+        double gap = 7 * _buttonScale;
+        double tileH = 48 * _buttonScale;
+        double tileW = 104 * _buttonScale;
         double x = 0;
         double y = 0;
 
         foreach (var tile in _hotkeyButtons)
         {
-            bool isWide = tile.Tag == 1;
-            double tileW = (isWide ? 92 : 52) * _buttonScale;
             if (x > 0 && x + tileW > availW)
             {
                 x = 0;
@@ -737,44 +891,43 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             x += tileW + gap;
         }
 
-        _hotkeysScroll.ContentSize = new CGSize(availW, y + tileH + 8);
+        _hotkeysScroll.ContentSize = new CGSize(availW, _hotkeyButtons.Count == 0 ? 60 : y + tileH + 8);
     }
 
-    private UIView CreateKeycap(string mainText, string? subText, string sButtonName, bool isModKey)
+    private UIView CreateKeycap(HotkeyEntry entry)
     {
         var btn = UIButton.FromType(UIButtonType.Custom);
-        btn.Tag = isModKey ? 1 : 0;
-        btn.BackgroundColor = isModKey
-            ? UIColor.SystemBlue.ColorWithAlpha(0.28f)
-            : UIColor.FromWhiteAlpha(1f, 0.12f);
-        btn.Layer.CornerRadius = 9;
+        btn.BackgroundColor = entry.IsCustom
+            ? UIColor.FromWhiteAlpha(1f, 0.13f)
+            : UIColor.SystemBlue.ColorWithAlpha(0.26f);
+        btn.Layer.CornerRadius = 10;
         btn.Layer.BorderWidth = 0.5f;
-        btn.Layer.BorderColor = isModKey
-            ? UIColor.SystemBlue.ColorWithAlpha(0.55f).CGColor
-            : UIColor.FromWhiteAlpha(1f, 0.15f).CGColor;
+        btn.Layer.BorderColor = entry.IsCustom
+            ? UIColor.FromWhiteAlpha(1f, 0.16f).CGColor
+            : UIColor.SystemBlue.ColorWithAlpha(0.55f).CGColor;
 
-        if (!string.IsNullOrEmpty(subText))
+        if (!string.IsNullOrEmpty(entry.Subtitle))
         {
-            var titleStr = new NSMutableAttributedString($"{mainText}\n{subText}");
+            var titleStr = new NSMutableAttributedString($"{entry.KeyTitle}\n{entry.Subtitle}");
             titleStr.AddAttributes(new UIStringAttributes
             {
                 ForegroundColor = UIColor.White,
-                Font = UIFont.SystemFontOfSize((nfloat)(13.5 * _buttonScale), UIFontWeight.Semibold)
-            }, new NSRange(0, mainText.Length));
+                Font = UIFont.SystemFontOfSize((nfloat)(14 * _buttonScale), UIFontWeight.Semibold)
+            }, new NSRange(0, entry.KeyTitle.Length));
             titleStr.AddAttributes(new UIStringAttributes
             {
                 ForegroundColor = UIColor.FromWhiteAlpha(1f, 0.72f),
-                Font = UIFont.SystemFontOfSize((nfloat)(9.5 * _buttonScale), UIFontWeight.Regular)
-            }, new NSRange(mainText.Length + 1, subText.Length));
+                Font = UIFont.SystemFontOfSize((nfloat)(10 * _buttonScale), UIFontWeight.Regular)
+            }, new NSRange(entry.KeyTitle.Length + 1, entry.Subtitle.Length));
             btn.TitleLabel!.Lines = 2;
             btn.TitleLabel.TextAlignment = UITextAlignment.Center;
             btn.SetAttributedTitle(titleStr, UIControlState.Normal);
         }
         else
         {
-            btn.SetTitle(mainText, UIControlState.Normal);
-            btn.SetTitleColor(UIColor.FromWhiteAlpha(1f, 0.94f), UIControlState.Normal);
-            btn.TitleLabel!.Font = UIFont.SystemFontOfSize((nfloat)(13 * _buttonScale), UIFontWeight.Medium);
+            btn.SetTitle(entry.KeyTitle, UIControlState.Normal);
+            btn.SetTitleColor(UIColor.White, UIControlState.Normal);
+            btn.TitleLabel!.Font = UIFont.SystemFontOfSize((nfloat)(14 * _buttonScale), UIFontWeight.Semibold);
         }
 
         btn.TouchDown += (_, _) =>
@@ -799,9 +952,30 @@ internal sealed class HotkeyOverlayViewController : UIViewController
             }
             catch { }
 
-            VirtualHotkeyOverlay.SendKeyTap(sButtonName);
+            VirtualHotkeyOverlay.SendKeyTap(entry.SButtonExpr);
             if (!_pinned) HidePanel();
         };
+
+        if (entry.IsCustom)
+        {
+            var lp = new UILongPressGestureRecognizer(gr =>
+            {
+                if (gr.State != UIGestureRecognizerState.Began) return;
+                var sheet = UIAlertController.Create(
+                    $"Удалить клавишу «{entry.KeyTitle}»?",
+                    null,
+                    UIAlertControllerStyle.Alert);
+                sheet.AddAction(UIAlertAction.Create("Удалить", UIAlertActionStyle.Destructive, _ =>
+                {
+                    _customHotkeys.RemoveAll(k => k.SButtonExpr.Equals(entry.SButtonExpr, StringComparison.OrdinalIgnoreCase));
+                    SaveCustomKeys();
+                    RebuildHotkeyButtons(rescanDisk: false);
+                }));
+                sheet.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
+                PresentViewController(sheet, true, null);
+            });
+            btn.AddGestureRecognizer(lp);
+        }
 
         return btn;
     }
@@ -817,7 +991,7 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         _panelVisible = true;
         UpdateMuteIcon();
         _musicTrackLbl.Text = XactMusicStreaming.CurrentTrackInfo;
-        RebuildHotkeyButtons();
+        RebuildHotkeyButtons(rescanDisk: true);
 
         _panelContainer.Alpha = 0f;
         _panelContainer.Transform = CGAffineTransform.MakeScale(0.96f, 0.96f);
@@ -874,8 +1048,8 @@ internal sealed class HotkeyOverlayViewController : UIViewController
         pan.SetTranslation(CGPoint.Empty, View);
         double maxW = (double)View!.Bounds.Width - (double)_panelFrame.X - 8;
         double maxH = (double)View.Bounds.Height - (double)_panelFrame.Y - 8;
-        double nw = Math.Clamp((double)_panelFrame.Width + (double)delta.X, 230, Math.Max(230, maxW));
-        double nh = Math.Clamp((double)_panelFrame.Height + (double)delta.Y, 115, Math.Max(115, maxH));
+        double nw = Math.Clamp((double)_panelFrame.Width + (double)delta.X, 210, Math.Max(210, maxW));
+        double nh = Math.Clamp((double)_panelFrame.Height + (double)delta.Y, 110, Math.Max(110, maxH));
         _panelFrame = new CGRect(_panelFrame.X, _panelFrame.Y, nw, nh);
         ApplyPanelFrame();
         if (pan.State == UIGestureRecognizerState.Ended) SavePrefs();
@@ -884,25 +1058,40 @@ internal sealed class HotkeyOverlayViewController : UIViewController
     private void PromptCustomKey()
     {
         var alert = UIAlertController.Create(
-            "Отправить клавишу",
-            "Введите название клавиши SMAPI (например: P, F2, OemTilde, LeftControl).",
+            "Добавить клавишу",
+            "Клавиша SMAPI (например: P, F1, LeftControl+P). Удерживайте добавленную кнопку, чтобы удалить.",
             UIAlertControllerStyle.Alert);
         alert.AddTextField(tf =>
         {
-            tf.Placeholder = "P";
+            tf.Placeholder = "Клавиша (например P или F1)";
             tf.AutocapitalizationType = UITextAutocapitalizationType.None;
             tf.AutocorrectionType = UITextAutocorrectionType.No;
         });
-        alert.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
-        alert.AddAction(UIAlertAction.Create("Нажать", UIAlertActionStyle.Default, _ =>
+        alert.AddTextField(tf =>
         {
-            string? key = alert.TextFields?[0].Text?.Trim();
+            tf.Placeholder = "Подпись (необязательно)";
+        });
+        alert.AddAction(UIAlertAction.Create("Добавить на панель", UIAlertActionStyle.Default, _ =>
+        {
+            string key = (alert.TextFields?[0].Text ?? "").Trim();
+            string label = (alert.TextFields?[1].Text ?? "").Trim();
+            if (string.IsNullOrEmpty(key)) return;
+
+            _customHotkeys.RemoveAll(k => k.SButtonExpr.Equals(key, StringComparison.OrdinalIgnoreCase));
+            _customHotkeys.Add(new HotkeyEntry(key, label, key, IsCustom: true));
+            SaveCustomKeys();
+            RebuildHotkeyButtons(rescanDisk: false);
+        }));
+        alert.AddAction(UIAlertAction.Create("Нажать один раз", UIAlertActionStyle.Default, _ =>
+        {
+            string key = (alert.TextFields?[0].Text ?? "").Trim();
             if (!string.IsNullOrEmpty(key))
             {
                 VirtualHotkeyOverlay.SendKeyTap(key);
                 if (!_pinned) HidePanel();
             }
         }));
+        alert.AddAction(UIAlertAction.Create("Отмена", UIAlertActionStyle.Cancel, null));
         PresentViewController(alert, true, null);
     }
 }
