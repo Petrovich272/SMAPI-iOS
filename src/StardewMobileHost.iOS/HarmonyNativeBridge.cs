@@ -121,9 +121,38 @@ internal static class HarmonyNativeBridge
         return method.MethodHandle.Value;
     }
 
+    private static void PrepareManagedBeforeDetour(MethodBase method)
+    {
+        try
+        {
+            var decl = method.DeclaringType;
+            if (decl != null && !decl.ContainsGenericParameters)
+                RuntimeHelpers.RunClassConstructor(decl.TypeHandle);
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[HarmonyEngine] RunClassConstructor({method.DeclaringType?.Name}) note: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            if (method is not DynamicMethod && !method.ContainsGenericParameters &&
+                (method.DeclaringType == null || !method.DeclaringType.ContainsGenericParameters))
+            {
+                RuntimeHelpers.PrepareMethod(method.MethodHandle);
+            }
+        }
+        catch (Exception ex)
+        {
+            HostLogger.Log($"[HarmonyEngine] PrepareMethod({method.DeclaringType?.Name}.{method.Name}) note: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     public static bool TryDirectDetour(MethodBase original, MethodBase replacement)
     {
         if (!IsReady) return false;
+        PrepareManagedBeforeDetour(original);
+        PrepareManagedBeforeDetour(replacement);
         IntPtr origPtr = GetMethodPointer(original);
         IntPtr replPtr = GetMethodPointer(replacement);
         if (origPtr == IntPtr.Zero || replPtr == IntPtr.Zero) return false;
@@ -142,6 +171,12 @@ internal static class HarmonyNativeBridge
     {
         if (!IsReady)
             throw new PlatformNotSupportedException($"0% JIT Harmony engine not ready: {StatusSummary}");
+
+        // CRITICAL: Run declaring type .cctors & PrepareMethod in normal managed C# BEFORE P/Invoke!
+        // Otherwise mono_interp_transform_method inside NativeDetour invokes mono_runtime_class_init_full
+        // for uninitialized types (e.g. StardewValley.Utility..cctor) inside an unbalanced GC-unsafe P/Invoke frame.
+        PrepareManagedBeforeDetour(original);
+        PrepareManagedBeforeDetour(replacement);
 
         IntPtr origPtr = GetMethodPointer(original);
         IntPtr replPtr = GetMethodPointer(replacement);
