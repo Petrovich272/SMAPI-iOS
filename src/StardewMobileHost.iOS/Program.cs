@@ -16,7 +16,7 @@ namespace StardewMobileHost.iOS;
 [Register("AppDelegate")]
 public class Program : UIApplicationDelegate
 {
-    internal const string HostVersion = "0.7.6";
+    internal const string HostVersion = "0.7.7";
     internal const string BundledSmapiVersion = "4.5.2-ios.6";
     internal const string AutoLaunchPrefKey = "smapi_pref_autolaunch_v6";
 
@@ -1032,6 +1032,12 @@ internal static class HostLogger
         if (File.Exists(LogPath))
         {
             try { File.Copy(LogPath, PrevLogPath, overwrite: true); } catch { }
+        }
+        string stderrLog = LogPath + ".stderr.txt";
+        string prevStderrLog = PrevLogPath + ".stderr.txt";
+        if (File.Exists(stderrLog))
+        {
+            try { File.Copy(stderrLog, prevStderrLog, overwrite: true); } catch { }
         }
 
         _writer = new StreamWriter(new FileStream(LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))

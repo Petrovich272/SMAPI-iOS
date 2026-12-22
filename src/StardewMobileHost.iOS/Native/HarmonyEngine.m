@@ -7,8 +7,11 @@
 // (zero hardcoded Mach-O virtual addresses).
 // ============================================================================
 #import <Foundation/Foundation.h>
+#import <dlfcn.h>
+#import <execinfo.h>
 #import <fcntl.h>
 #import <os/lock.h>
+#import <signal.h>
 #import <stdint.h>
 #import <string.h>
 #import <stdio.h>
@@ -111,12 +114,55 @@ static void smapiMonoLogCallback(const char *log_domain, const char *log_level, 
     appendNativeLog(buf);
 }
 
+static void smapiCrashSignalHandler(int sig, siginfo_t *info, void *ucontext) {
+    (void)ucontext;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "[NATIVE-CRASH] signal=%d code=%d addr=%p",
+             sig, info ? info->si_code : 0, info ? info->si_addr : NULL);
+    appendNativeLog(buf);
+
+    void *frames[24];
+    int n = backtrace(frames, 24);
+    for (int i = 0; i < n; i++) {
+        Dl_info dli;
+        if (dladdr(frames[i], &dli) && dli.dli_sname) {
+            ptrdiff_t off = (uint8_t *)frames[i] - (uint8_t *)dli.dli_saddr;
+            snprintf(buf, sizeof(buf), "  #%d %p %s + 0x%tx", i, frames[i], dli.dli_sname, off);
+        } else {
+            snprintf(buf, sizeof(buf), "  #%d %p", i, frames[i]);
+        }
+        appendNativeLog(buf);
+    }
+
+    // Re-raise with default action so OS/LiveContainer handles termination normally
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 __attribute__((used, visibility("default")))
 void smapi_ios_harmony_set_log_path(const char *path) {
     if (path && path[0]) {
         strncpy(gLogPath, path, sizeof(gLogPath) - 1);
         gLogPath[sizeof(gLogPath) - 1] = '\0';
         mono_trace_set_log_handler(smapiMonoLogCallback, NULL);
+
+        // Redirect native C stderr (Mono g_assert / g_printerr) into sibling native-stderr.txt
+        char stderrPath[1088];
+        snprintf(stderrPath, sizeof(stderrPath), "%s.stderr.txt", gLogPath);
+        int efd = open(stderrPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (efd >= 0) {
+            dup2(efd, STDERR_FILENO);
+            close(efd);
+        }
+
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = smapiCrashSignalHandler;
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        sigaction(SIGABRT, &sa, NULL);
+        sigaction(SIGSEGV, &sa, NULL);
+        sigaction(SIGBUS, &sa, NULL);
+        sigaction(SIGILL, &sa, NULL);
     }
 }
 

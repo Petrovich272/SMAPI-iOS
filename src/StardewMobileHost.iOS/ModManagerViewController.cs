@@ -594,6 +594,17 @@ internal sealed class LogViewerViewController : UIViewController
         if (File.Exists(HostLogger.LogPath))
             sb.AppendLine(File.ReadAllText(HostLogger.LogPath));
 
+        string prevStderr = HostLogger.PrevLogPath + ".stderr.txt";
+        if (File.Exists(prevStderr))
+        {
+            string errTxt = File.ReadAllText(prevStderr).Trim();
+            if (!string.IsNullOrEmpty(errTxt))
+            {
+                sb.AppendLine("=== PREVIOUS NATIVE STDERR ===");
+                sb.AppendLine(errTxt);
+            }
+        }
+
         if (File.Exists(HostLogger.PrevLogPath))
         {
             sb.AppendLine("=== PREVIOUS HOST LOG (tail) ===");
