@@ -159,6 +159,7 @@ internal static class HarmonyNativeBridge
             HostLogger.Log($"[HarmonyEngine] Detour FAILED (rc={rc}) for {original.DeclaringType?.FullName}.{original.Name}: {err}");
             throw new InvalidOperationException($"smapi_ios_harmony_detour failed (rc={rc}): {err}");
         }
+        HostLogger.Log($"[HarmonyEngine] Detour OK ({original.DeclaringType?.Name}.{original.Name}, total={NativeGetDetourCount()})");
     }
 
     private static void UndetourMethod(MethodBase original)
