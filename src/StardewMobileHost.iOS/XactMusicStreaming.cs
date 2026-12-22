@@ -33,6 +33,7 @@ internal static class XactMusicStreaming
     private static MethodInfo? _mDecodeFormat;
     private static MethodInfo? _mGetPooledInstance;
     private static ConstructorInfo? _ctorSoundEffectInternal;
+    private static FieldInfo? _fIsXAct;
 
     private static bool _installed;
     public static bool IsMuted { get; set; }
@@ -70,6 +71,7 @@ internal static class XactMusicStreaming
             _fSiLoopLength = siType?.GetField("LoopLength", bf);
 
             _mGetPooledInstance = typeof(SoundEffect).GetMethod("GetPooledInstance", bf);
+            _fIsXAct = typeof(SoundEffectInstance).GetField("_isXAct", bf);
             _ctorSoundEffectInternal = typeof(SoundEffect)
                 .GetConstructors(bf)
                 .FirstOrDefault(c =>
@@ -134,6 +136,7 @@ internal static class XactMusicStreaming
                     LruCache.Remove(node);
                     LruCache.AddFirst(node);
                     var inst = node.Value.Effect.CreateInstance();
+                    _fIsXAct?.SetValue(inst, true);
                     if (IsMuted) inst.Volume = 0f;
                     node.Value.LastInstance = inst;
                     CurrentTrackInfo = $"{bankName} track #{trackIndex}";
@@ -180,6 +183,7 @@ internal static class XactMusicStreaming
         })!;
 
         var instance = effect.CreateInstance();
+        _fIsXAct?.SetValue(instance, true);
         if (IsMuted) instance.Volume = 0f;
 
         lock (CacheLock)
